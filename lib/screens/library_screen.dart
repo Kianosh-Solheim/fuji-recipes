@@ -51,7 +51,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _chooseFolder() async {
-    final path = await FilePicker.platform.getDirectoryPath(
+    final path = await FilePicker.getDirectoryPath(
       dialogTitle: 'Choose recipe folder',
     );
     if (path == null) return;
