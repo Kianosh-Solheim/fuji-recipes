@@ -38,15 +38,11 @@ The Flatpak can read and write your home folder, so a Syncthing folder there wor
 
 `.github/workflows/release.yml` builds everything on GitHub, so you don't need Flutter installed locally:
 
-- Every push runs the tests.
-- Pushing a version tag builds the APK and the Flatpak and attaches both to a GitHub Release:
+- Pull requests run the tests.
+- Every push to `main` builds the APK and the Flatpak and publishes them as a GitHub Release, tagged `v0.1.<run number>`.
+- You can also start a release by hand from the Actions tab ("Run workflow").
 
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-You can also start a build by hand from the repository's Actions tab ("Run workflow"). The files then show up under that run's artifacts.
+To install and update on Android, add `https://github.com/Kianosh-Solheim/fuji-recipes` in Obtainium.
 
 ## Android
 
