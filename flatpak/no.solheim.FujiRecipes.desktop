@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Fuji Recipes
+Comment=Film simulation recipe library for the Fujifilm X100VI
+Exec=fuji_recipes
+Icon=camera-photo
+Categories=Graphics;Photography;
+Terminal=false

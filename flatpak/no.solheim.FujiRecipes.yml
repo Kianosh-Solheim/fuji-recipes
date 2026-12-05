@@ -1,0 +1,33 @@
+# Flatpak manifest. Packages the prebuilt Flutter Linux bundle.
+# Build the bundle first:  flutter build linux --release
+# Then, from the project root:
+#   flatpak-builder --user --install --force-clean build-flatpak flatpak/no.solheim.FujiRecipes.yml
+app-id: no.solheim.FujiRecipes
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: fuji_recipes
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Recipe folder can live anywhere in your home, e.g. a Syncthing or Obsidian folder.
+  - --filesystem=home
+  # Lets the folder chooser open through the desktop's file dialog.
+  - --talk-name=org.freedesktop.portal.Desktop
+  # Stage four (camera over USB) will need: --device=all
+modules:
+  - name: fuji_recipes
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/fuji_recipes /app/bin
+      - cp -r bundle/* /app/fuji_recipes/
+      - ln -s /app/fuji_recipes/fuji_recipes /app/bin/fuji_recipes
+      - install -Dm644 no.solheim.FujiRecipes.desktop /app/share/applications/no.solheim.FujiRecipes.desktop
+    sources:
+      - type: dir
+        path: ../build/linux/x64/release/bundle
+        dest: bundle
+      - type: file
+        path: no.solheim.FujiRecipes.desktop

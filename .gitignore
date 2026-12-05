@@ -1,0 +1,10 @@
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+build-flatpak/
+.flatpak-builder/
+*.iml
+.idea/
+.vscode/
