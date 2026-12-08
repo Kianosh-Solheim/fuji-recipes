@@ -16,7 +16,8 @@ finish-args:
   - --filesystem=home
   # Lets the folder chooser open through the desktop's file dialog.
   - --talk-name=org.freedesktop.portal.Desktop
-  # Stage four (camera over USB) will need: --device=all
+  # Sending recipes to the camera over USB opens /dev/bus/usb directly.
+  - --device=all
 modules:
   - name: fuji_recipes
     buildsystem: simple
