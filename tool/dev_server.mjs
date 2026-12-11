@@ -99,6 +99,10 @@ http.createServer(async (req, res) => {
       }
       return send(200, out);
     }
+    if (p === '/api/progress' && req.method === 'POST') {
+      console.log('progress', (await body(req)).toString());
+      return send(200, { ok: true });
+    }
     if (p === '/api/export' && req.method === 'POST') {
       const outDir = path.join(root, 'Film Lab');
       await fs.mkdir(outDir, { recursive: true });

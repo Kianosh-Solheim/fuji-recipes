@@ -37,7 +37,10 @@ class FilmLabServer {
   /// Called before touching the photo folder; returns false if access is missing.
   final Future<bool> Function()? hasStorageAccess;
 
-  FilmLabServer(this.recipes, {this.saveToGallery, this.hasStorageAccess});
+  /// Export progress reported by the editor (state, name, label, percent, remaining).
+  final void Function(Map<String, dynamic> progress)? onProgress;
+
+  FilmLabServer(this.recipes, {this.saveToGallery, this.hasStorageAccess, this.onProgress});
 
   HttpServer? _server;
   late Directory photoRoot;
@@ -259,6 +262,11 @@ class FilmLabServer {
         return _json(res, [
           for (final r in list) {'name': r.name, 'settings': r.settings, 'tags': r.tags},
         ]);
+      }
+      case ('POST', 'progress'): {
+        final data = jsonDecode(utf8.decode(await _body(req)));
+        if (data is Map<String, dynamic>) onProgress?.call(data);
+        return _json(res, {'ok': true});
       }
       case ('POST', 'export'): {
         return _export(req, q['name'] ?? 'film-lab.jpg');

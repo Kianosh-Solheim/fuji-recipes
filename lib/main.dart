@@ -6,6 +6,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'screens/editor_screen.dart';
 import 'screens/library_screen.dart';
+import 'services/export_notifier.dart';
 import 'services/film_lab_server.dart';
 import 'services/recipe_store.dart';
 import 'theme.dart';
@@ -14,10 +15,13 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final store = RecipeStore();
   await store.init();
+  final notifier = ExportNotifier();
+  await notifier.init();
   final server = FilmLabServer(
     store,
     saveToGallery: Platform.isAndroid ? _saveToGallery : null,
     hasStorageAccess: Platform.isAndroid ? () => Permission.manageExternalStorage.isGranted : null,
+    onProgress: notifier.update,
   );
   await server.init();
   try {
@@ -25,7 +29,7 @@ Future<void> main() async {
   } catch (e) {
     debugPrint('Film Lab server did not start: $e');
   }
-  runApp(FujiRecipesApp(store: store, server: server));
+  runApp(FujiRecipesApp(store: store, server: server, notifier: notifier));
 }
 
 Future<String> _saveToGallery(File jpeg) async {
@@ -37,7 +41,8 @@ Future<String> _saveToGallery(File jpeg) async {
 class FujiRecipesApp extends StatelessWidget {
   final RecipeStore store;
   final FilmLabServer server;
-  const FujiRecipesApp({super.key, required this.store, required this.server});
+  final ExportNotifier notifier;
+  const FujiRecipesApp({super.key, required this.store, required this.server, required this.notifier});
 
   @override
   Widget build(BuildContext context) {
@@ -45,7 +50,7 @@ class FujiRecipesApp extends StatelessWidget {
       title: 'Fuji Recipes',
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
-      home: HomeShell(store: store, server: server),
+      home: HomeShell(store: store, server: server, notifier: notifier),
     );
   }
 }
@@ -54,7 +59,8 @@ class FujiRecipesApp extends StatelessWidget {
 class HomeShell extends StatefulWidget {
   final RecipeStore store;
   final FilmLabServer server;
-  const HomeShell({super.key, required this.store, required this.server});
+  final ExportNotifier notifier;
+  const HomeShell({super.key, required this.store, required this.server, required this.notifier});
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -78,7 +84,11 @@ class _HomeShellState extends State<HomeShell> {
         height: 64,
         onDestinationSelected: (i) => setState(() {
           _index = i;
-          if (i == 1) _editorOpened = true;
+          if (i == 1 && !_editorOpened) {
+            _editorOpened = true;
+            // Asked here, where it makes sense: exports report progress in a notification.
+            widget.notifier.requestPermission();
+          }
         }),
         destinations: const [
           NavigationDestination(icon: Icon(Icons.menu_book_outlined), label: 'Recipes'),

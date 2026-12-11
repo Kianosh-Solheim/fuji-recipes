@@ -208,7 +208,10 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
 .export select { height: 36px; border-radius: 8px; border: 1px solid var(--border); background: var(--ground); padding: 0 8px; color: var(--text); }
 .export output { color: var(--text); }
 .progress { height: 6px; border-radius: 3px; background: var(--ground); overflow: hidden; }
-.progress div { height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
+.progress div { height: 100%; width: 0; background: var(--accent); transition: width 0.4s linear; }
+.progress.indeterminate div { width: 30% !important; animation: slide 1.4s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+.note.mono { font-family: ui-monospace, "DejaVu Sans Mono", monospace; font-size: 12px; margin-top: -6px; }
 
 .toast {
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);

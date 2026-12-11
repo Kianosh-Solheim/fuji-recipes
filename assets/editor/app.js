@@ -519,10 +519,14 @@ $('btnLibClose').addEventListener('click', () => { $('library').hidden = true; }
 // ---------------------------------------------------------------- export
 const dlg = $('exportDialog');
 $('btnExport').addEventListener('click', () => {
-  $('exStatus').textContent = state.photo.kind === 'raw'
-    ? 'Full resolution develops the RAW again at full size. On a phone this can take a minute.'
-    : '';
-  dlg.querySelector('.progress').hidden = true;
+  if (!exporting) {
+    $('exStatus').textContent = state.photo.kind === 'raw'
+      ? 'Full resolution develops the RAW again at full size, which can take a few minutes on a phone.'
+        + (IN_APP ? ' You can leave the app: the notification shows how far it has got.' : '')
+      : '';
+    dlg.querySelector('.progress').hidden = true;
+    $('exTime').textContent = '';
+  }
   dlg.showModal();
 });
 $('exQuality').addEventListener('input', (e) => { $('exQOut').textContent = e.target.value; });
@@ -533,29 +537,161 @@ function exportName() {
   return `${base}_${stock}.jpg`;
 }
 
+// ---- export progress
+// LibRaw reports no progress while it develops, so that stage is estimated from
+// how long earlier exports took on this device (seconds per megapixel), kept in
+// localStorage. Until there is a measurement the bar runs without a percentage.
+const STAGES = [
+  // key, share of the bar (sums to 1)
+  ['develop', 0.55], ['render', 0.25], ['encode', 0.15], ['save', 0.05],
+];
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m ? `${m} min ${String(s).padStart(2, '0')} s` : `${s} s`;
+}
+
+class ExportJob {
+  constructor(name, profile, megapixels) {
+    this.name = name;
+    this.profile = profile;           // e.g. "raf-full", "raw-half", "image"
+    this.mp = megapixels;
+    this.rates = store('filmlab:exportRates') || {};
+    this.t0 = performance.now();
+    this.times = {};
+    this.stage = null;
+    this.fraction = 0;                // real progress inside the stage, when known
+    this.label = '';
+    this.timer = setInterval(() => this.update(), 500);
+    this.lastSent = 0;
+    dlg.querySelector('.progress').hidden = false;
+  }
+
+  expected(stage) {
+    const r = this.rates[`${this.profile}:${stage}`];
+    return r ? r * this.mp : null;
+  }
+
+  begin(stage, label) {
+    if (this.stage) this.times[this.stage] = (performance.now() - this.stageStart) / 1000;
+    this.stage = stage;
+    this.stageStart = performance.now();
+    this.fraction = 0;
+    this.label = label;
+    this.update(true);
+  }
+
+  progress(f) { this.fraction = f; this.update(); }
+
+  // Overall fraction 0..1, or null when it can't be estimated yet.
+  overall() {
+    let done = 0;
+    for (const [key, share] of STAGES) {
+      if (key === this.stage) {
+        const el = (performance.now() - this.stageStart) / 1000;
+        const exp = this.expected(key);
+        let f = this.fraction;
+        if (!f && exp) f = Math.min(0.97, el / exp);
+        if (!f && !exp && key === 'develop') return null;
+        return done + share * f;
+      }
+      done += share;
+    }
+    return done;
+  }
+
+  remaining() {
+    let left = 0, unknown = false, after = false;
+    for (const [key] of STAGES) {
+      const exp = this.expected(key);
+      if (key === this.stage) {
+        after = true;
+        const el = (performance.now() - this.stageStart) / 1000;
+        if (this.fraction > 0.02) left += el / this.fraction - el;
+        else if (exp) left += Math.max(exp - el, exp * 0.03);
+        else unknown = true;
+      } else if (after) {
+        if (exp) left += exp; else if (key !== 'save') unknown = true;
+      }
+    }
+    return unknown ? null : left;
+  }
+
+  update(force) {
+    const elapsed = (performance.now() - this.t0) / 1000;
+    const f = this.overall();
+    const left = this.remaining();
+    const bar = $('exBar');
+    const prog = dlg.querySelector('.progress');
+    prog.classList.toggle('indeterminate', f == null);
+    if (f != null) bar.style.width = `${Math.max(2, f * 100).toFixed(1)}%`;
+    const pct = f == null ? '' : `${Math.round(f * 100)} %  ·  `;
+    const eta = left == null ? 'first export at this size, timing it' : `about ${fmtTime(left)} left`;
+    $('exStatus').textContent = this.label;
+    $('exTime').textContent = `${pct}${fmtTime(elapsed)} so far  ·  ${eta}`;
+    // Tell the app, which shows it in a notification (throttled to once a second).
+    const now = performance.now();
+    if (state.host && (force || now - this.lastSent > 1000)) {
+      this.lastSent = now;
+      fetch('api/progress', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          state: 'working', name: this.name, label: this.label,
+          percent: f == null ? null : Math.round(f * 100),
+          remaining: left == null ? null : Math.round(left),
+        }),
+      }).catch(() => {});
+    }
+  }
+
+  finish(ok, message) {
+    clearInterval(this.timer);
+    if (this.stage) this.times[this.stage] = (performance.now() - this.stageStart) / 1000;
+    if (ok) {
+      for (const [key] of STAGES) {
+        if (this.times[key] != null && this.mp > 0) {
+          const k = `${this.profile}:${key}`;
+          const rate = this.times[key] / this.mp;
+          this.rates[k] = this.rates[k] ? this.rates[k] * 0.4 + rate * 0.6 : rate;
+        }
+      }
+      store('filmlab:exportRates', this.rates);
+      $('exBar').style.width = '100%';
+    }
+    dlg.querySelector('.progress').classList.remove('indeterminate');
+    $('exStatus').textContent = message;
+    $('exTime').textContent = `Took ${fmtTime((performance.now() - this.t0) / 1000)}.`;
+    if (state.host) {
+      fetch('api/progress', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: ok ? 'done' : 'failed', name: this.name, label: message }),
+      }).catch(() => {});
+    }
+  }
+}
+
 let exporting = false;
-async function renderExport() {
+async function renderExport(job) {
   const maxEdge = parseInt($('exSize').value, 10) || 0;
   const q = parseInt($('exQuality').value, 10) / 100;
-  const bar = $('exBar');
-  dlg.querySelector('.progress').hidden = false;
-  bar.style.width = '2%';
-  const status = (t) => { $('exStatus').textContent = t; };
 
   let full;
   const ph = state.photo;
   if (ph.kind === 'raw') {
     const halfLong = Math.max(ph.previewImg.width, ph.previewImg.height);
     const needFull = !maxEdge || maxEdge > halfLong * 1.9;
-    status(needFull ? 'Developing the RAW at full size…' : 'Developing the RAW…');
+    job.begin('develop', needFull ? 'Developing the RAW at full size…' : 'Developing the RAW…');
     await nextFrame();
     full = await decodeRaw(ph.bytes.slice(0), { half: !needFull });
   } else {
+    job.begin('develop', 'Preparing…');
     full = ph.decoded;
   }
   if (maxEdge) full = fit(full, maxEdge);
-  bar.style.width = '25%';
-  status(`Rendering ${full.width} × ${full.height}…`);
+  job.begin('render', `Rendering ${full.width} × ${full.height}…`);
 
   const m = frameMargins(state.params.frame, full.width, full.height);
   const out = document.createElement('canvas');
@@ -564,27 +700,41 @@ async function renderExport() {
   const ctx = out.getContext('2d');
   if (!ctx) throw new Error('This device cannot hold an image this large. Choose a smaller size.');
   await engine.renderTiles(full, state.src, state.params, ph.refH, (img, x, y) => ctx.putImageData(img, m.l + x, m.t + y),
-    (f) => { bar.style.width = `${25 + f * 65}%`; });
+    (f) => job.progress(f));
   drawFrame(ctx, state.params.frame, full.width, full.height, frameOpts());
-  status('Encoding JPEG…');
+  job.begin('encode', 'Encoding JPEG…');
   const blob = await new Promise((res) => out.toBlob(res, 'image/jpeg', q));
   if (!blob) throw new Error('This device ran out of memory encoding the JPEG. Choose a smaller size.');
-  bar.style.width = '100%';
   requestRender();
   return blob;
+}
+
+function exportProfile() {
+  const maxEdge = parseInt($('exSize').value, 10) || 0;
+  const ph = state.photo;
+  if (ph.kind !== 'raw') return { profile: 'image', mp: (ph.decoded.width * ph.decoded.height) / 1e6 };
+  const halfLong = Math.max(ph.previewImg.width, ph.previewImg.height);
+  const full = !maxEdge || maxEdge > halfLong * 1.9;
+  const fuji = /\.raf$/i.test(ph.name);
+  const refW = ph.refH * (ph.previewImg.width / ph.previewImg.height);
+  const mp = (refW * ph.refH) / 1e6;
+  return { profile: `${fuji ? 'raf' : 'raw'}-${full ? 'full' : 'half'}`, mp };
 }
 
 async function doExport(dest) {
   if (exporting) return;
   exporting = true;
-  dlg.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+  [$('btnDownload'), $('btnSaveHost')].forEach((b) => { b.disabled = true; });
+  const name = exportName();
+  const { profile, mp } = exportProfile();
+  const job = new ExportJob(name, profile, mp);
   try {
-    const blob = await renderExport();
-    const name = exportName();
+    const blob = await renderExport(job);
     if (dest === 'host') {
+      job.begin('save', 'Saving…');
       const res = await api('export?name=' + encodeURIComponent(name), { method: 'POST', body: blob, headers: { 'Content-Type': 'image/jpeg' } });
       const info = await res.json();
-      $('exStatus').textContent = `Saved ${name} to ${info.savedTo}.`;
+      job.finish(true, `Saved ${name} to ${info.savedTo}.`);
     } else {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -592,14 +742,14 @@ async function doExport(dest) {
       document.body.appendChild(a);
       a.click();
       setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-      $('exStatus').textContent = `Downloaded ${name} (${(blob.size / 1e6).toFixed(1)} MB).`;
+      job.finish(true, `Downloaded ${name} (${(blob.size / 1e6).toFixed(1)} MB).`);
     }
   } catch (e) {
     console.error(e);
-    $('exStatus').textContent = 'Export failed: ' + e.message;
+    job.finish(false, 'Export failed: ' + e.message);
   } finally {
     exporting = false;
-    dlg.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+    [$('btnDownload'), $('btnSaveHost')].forEach((b) => { b.disabled = false; });
   }
 }
 $('btnDownload').addEventListener('click', () => doExport('download'));
