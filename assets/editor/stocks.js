@@ -319,7 +319,7 @@ export function defaultParams(stockId = 'portra400') {
     sharpen: 0, clarity: 0,
     vignette: 0, dust: 0, frame: 'none', bwFilter: 'none',
     leak: 0, leakPos: 0.12, leakSize: 0.5, leakColour: 'amber',
-    dateStamp: false,
+    dateStamp: false, variation: 0,
     crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, aspect: 'free',
     touched: [],
   };

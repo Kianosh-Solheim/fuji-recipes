@@ -35,7 +35,9 @@ export function drawFrame(ctx, type, imgW, imgH, opts = {}) {
   const m = frameMargins(type, imgW, imgH);
   const W = imgW + m.l + m.r, H = imgH + m.t + m.b;
   const short = Math.min(imgW, imgH);
-  const rand = rng(opts.seed || 7);
+  // Seeded per photo (file name) and per shuffle.
+  const seed = (Math.imul(opts.seed || 7, 2246822519) ^ Math.imul(opts.variation || 0, 3266489917)) >>> 0;
+  const rand = rng(seed);
   ctx.save();
   if (type === 'print') {
     ctx.fillStyle = '#f2eee6';
@@ -52,19 +54,42 @@ export function drawFrame(ctx, type, imgW, imgH, opts = {}) {
     drawStrip(ctx, m, imgW, imgH, W, H, opts);
   }
   ctx.restore();
-  drawDust(ctx, m.l, m.t, imgW, imgH, opts.dust, opts.seed);
-  if (opts.dateStamp) drawDateStamp(ctx, m.l, m.t, imgW, imgH, opts.date);
+  drawDust(ctx, m.l, m.t, imgW, imgH, opts.dust, seed, opts.family === 'Slide');
+  if (opts.dateStamp) drawDateStamp(ctx, m.l, m.t, imgW, imgH, opts.date, seed);
   return { W, H, m };
 }
 
+// Everything below is procedural and seeded per photo (file name + the user's
+// "shuffle" count), so no two photos share the same edge, dust or stamp.
+
+function gauss(rand) {
+  const u = Math.max(1e-6, rand()), v = rand();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+
+// Smooth random wobble along t in 0..1: a few sines with random frequencies and
+// phases, plus a little jitter.
+function wobbler(rand, roughness) {
+  const parts = [];
+  const n = 3 + Math.floor(rand() * 3);
+  for (let i = 0; i < n; i++) {
+    parts.push({ f: (0.6 + rand() * 1.6) * Math.pow(2.3, i), ph: rand() * Math.PI * 2, a: Math.pow(0.5, i) * (0.6 + rand() * 0.8) });
+  }
+  return (t) => parts.reduce((acc, p) => acc + p.a * Math.sin(t * p.f * Math.PI * 2 + p.ph), 0) * 0.4
+    + (rand() - 0.5) * 0.08 * roughness;
+}
+
 // Filed negative carrier, as on a real full-frame scan:
-// image -> soft frame edge -> a band of unexposed film base -> black carrier
-// with an irregular filed edge, plus a few specks of dust.
+// image -> soft frame edge -> a band of unexposed film base -> black carrier.
+// Per photo: the film sits at a slight angle in the carrier, each side is filed
+// differently, corner radii differ, and some carriers have a filing notch.
 function drawScan(ctx, m, imgW, imgH, W, H, short, rand) {
   const x0 = m.l, y0 = m.t, x1 = m.l + imgW, y1 = m.t + imgH;
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
 
-  // 1. The frame edge on film is not razor sharp: darken softly into the base.
-  const fall = short * 0.008;
+  // 1. The frame edge on film is not razor sharp; how soft depends on the scan's focus.
+  const fall = short * (0.004 + rand() * 0.008);
+  const edgeDark = 0.55 + rand() * 0.35;
   const edges = [
     [x0, y0, x0 + fall, y0, x0, y0, fall, imgH],
     [x1, y0, x1 - fall, y0, x1 - fall, y0, fall, imgH],
@@ -73,40 +98,41 @@ function drawScan(ctx, m, imgW, imgH, W, H, short, rand) {
   ];
   for (const [gx0, gy0, gx1, gy1, rx, ry, rw, rh] of edges) {
     const g = ctx.createLinearGradient(gx0, gy0, gx1, gy1);
-    g.addColorStop(0, 'rgba(14,10,8,0.75)');
+    g.addColorStop(0, `rgba(14,10,8,${Math.min(1, edgeDark * (0.8 + rand() * 0.4)).toFixed(3)})`);
     g.addColorStop(1, 'rgba(14,10,8,0)');
     ctx.fillStyle = g;
     ctx.fillRect(rx, ry, rw, rh);
   }
 
-  // 2. Irregular carrier opening, a little larger than the frame on some sides.
-  // Each side gets its own low-frequency wobble, so nothing repeats.
-  const wobble = () => {
-    const parts = [1.2, 3.1, 7.3, 17.9].map((f, i) => ({
-      f: f * (0.8 + rand() * 0.4), ph: rand() * Math.PI * 2, a: [1, 0.45, 0.22, 0.1][i],
-    }));
-    const base = (rand() - 0.3) * 0.7; // how far this side sits from the frame edge
-    return (t) => base + parts.reduce((acc, p) => acc + p.a * Math.sin(t * p.f * Math.PI * 2 + p.ph), 0) * 0.35
-      + (rand() - 0.5) * 0.06;
-  };
-  const amp = short * 0.0045, out = short * 0.004;
-  const sides = [wobble(), wobble(), wobble(), wobble()];
-  const radii = [0, 1, 2, 3].map(() => short * (0.006 + rand() * 0.012));
+  // 2. Carrier opening.
+  const tilt = (rand() - 0.5) * 0.012;                  // film slightly crooked: up to ±0.35°
+  const amp = short * (0.0025 + rand() * 0.004);        // how rough the filing is
+  const out = short * (0.002 + rand() * 0.006);         // how much film base shows
+  const sides = [0, 1, 2, 3].map(() => ({ w: wobbler(rand, 0.5 + rand()), shift: (rand() - 0.35) * 1.6 }));
+  const radii = [0, 1, 2, 3].map(() => short * (0.003 + Math.pow(rand(), 1.5) * 0.02));
+  const notch = rand() < 0.35
+    ? { side: Math.floor(rand() * 4), at: 0.15 + rand() * 0.7, w: short * (0.02 + rand() * 0.03), d: short * (0.004 + rand() * 0.006) }
+    : null;
+
   const pts = [];
-  const N = 160;
+  const N = 180;
   const side = (k, ax, ay, bx, by, nx, ny) => {
+    const len = Math.hypot(bx - ax, by - ay);
     for (let i = 0; i < N; i++) {
       const t = i / N;
-      const o = out + sides[k](t) * amp;
+      let o = out + (sides[k].shift + sides[k].w(t)) * amp;
+      if (notch && notch.side === k) {
+        const along = len * Math.abs(t - notch.at);
+        if (along < notch.w / 2) o += notch.d * Math.min(1, (notch.w / 2 - along) / (short * 0.002));
+      }
       pts.push([ax + (bx - ax) * t - nx * o, ay + (by - ay) * t - ny * o]);
     }
   };
-  // Rounded corner joining two sides: centre inset by the radius, swept in 8 steps.
-  const corner = (cx, cy, r, a0, a1, k0, k1) => {
-    const o = out + ((sides[k0](1) + sides[k1](0)) / 2) * amp;
-    for (let i = 1; i < 8; i++) {
-      const a = a0 + (a1 - a0) * (i / 8);
-      pts.push([cx + Math.cos(a) * (r + o), cy + Math.sin(a) * (r + o)]);
+  const corner = (ccx, ccy, r, a0, a1, k0, k1) => {
+    const o = out + ((sides[k0].shift + sides[k0].w(1)) + (sides[k1].shift + sides[k1].w(0))) / 2 * amp;
+    for (let i = 1; i < 10; i++) {
+      const a = a0 + (a1 - a0) * (i / 10);
+      pts.push([ccx + Math.cos(a) * (r + o), ccy + Math.sin(a) * (r + o)]);
     }
   };
   const [r0, r1, r2, r3] = radii;
@@ -118,72 +144,120 @@ function drawScan(ctx, m, imgW, imgH, W, H, short, rand) {
   corner(x0 + r3, y1 - r3, r3, Math.PI / 2, Math.PI, 2, 3);
   side(3, x0, y1 - r3, x0, y0 + r0, 1, 0);
   corner(x0 + r0, y0 + r0, r0, Math.PI, Math.PI * 1.5, 3, 0);
+  const ct = Math.cos(tilt), st = Math.sin(tilt);
   const opening = new Path2D();
-  opening.moveTo(pts[0][0], pts[0][1]);
-  for (const [px, py] of pts) opening.lineTo(px, py);
+  pts.forEach(([px, py], i) => {
+    const dx = px - cx, dy = py - cy;
+    const X = cx + ct * dx - st * dy, Y = cy + st * dx + ct * dy;
+    if (i) opening.lineTo(X, Y); else opening.moveTo(X, Y);
+  });
   opening.closePath();
 
-  // Film base between frame and carrier (where the opening is wider than the frame).
+  // Film base between frame and carrier; its density drifts along the film.
   ctx.save();
   ctx.clip(opening);
-  ctx.fillStyle = '#1b130e';
+  const base = ctx.createLinearGradient(0, 0, W, H);
+  const b0 = 20 + Math.floor(rand() * 10), b1 = 14 + Math.floor(rand() * 10);
+  base.addColorStop(0, `rgb(${b0 + 6},${b0 - 2},${b0 - 8})`);
+  base.addColorStop(1, `rgb(${b1 + 6},${b1 - 2},${b1 - 8})`);
+  ctx.fillStyle = base;
   ctx.beginPath();
   ctx.rect(0, 0, W, H);
   ctx.rect(x0, y0, imgW, imgH);
   ctx.fill('evenodd');
   ctx.restore();
 
-  // Carrier, with a slightly soft edge (it sits a little out of focus).
+  // Carrier, more or less in focus.
   const carrier = new Path2D();
   carrier.rect(0, 0, W, H);
   carrier.addPath(opening);
   ctx.save();
   ctx.shadowColor = 'rgba(0,0,0,0.9)';
-  ctx.shadowBlur = Math.max(1, short * 0.0012);
+  ctx.shadowBlur = Math.max(1, short * (0.0006 + rand() * 0.002));
   ctx.fillStyle = '#050505';
   ctx.fill(carrier, 'evenodd');
   ctx.restore();
 
+  // Light piping: sometimes the edge picks up a faint glow from the scanner light.
+  if (rand() < 0.45) {
+    ctx.save();
+    ctx.clip(opening);
+    ctx.globalCompositeOperation = 'screen';
+    ctx.strokeStyle = `rgba(255,${200 + Math.floor(rand() * 40)},170,${(0.04 + rand() * 0.08).toFixed(3)})`;
+    ctx.lineWidth = short * (0.002 + rand() * 0.004);
+    ctx.filter = `blur(${(short * 0.002).toFixed(1)}px)`;
+    ctx.stroke(opening);
+    ctx.restore();
+  }
 }
 
-// Dust and the odd fibre, as white marks (dust on a negative prints light).
-// amount 0..1. Positions are relative to the image, so preview and export match.
-function drawDust(ctx, x0, y0, imgW, imgH, amount, seed) {
+// Dust and fibres. Real dust clusters, comes in a long tail of sizes and is
+// partly out of focus. On negative scans it prints light; on slides, dark.
+function drawDust(ctx, x0, y0, imgW, imgH, amount, seed, dark) {
   if (!(amount > 0)) return;
-  const rand = rng((seed || 7) * 31 + 5);
+  const rand = rng(((seed || 7) * 2654435761) >>> 0);
   const short = Math.min(imgW, imgH);
+  const areaK = Math.sqrt((imgW * imgH) / (short * short * 1.5));
   ctx.save();
   ctx.beginPath();
   ctx.rect(x0, y0, imgW, imgH);
   ctx.clip();
-  const specks = Math.round(amount * amount * 60 + amount * 6);
-  for (let i = 0; i < specks; i++) {
-    const cx = x0 + rand() * imgW, cy = y0 + rand() * imgH;
-    // Mostly tiny specks, a few larger flecks.
-    const big = rand() < 0.12;
-    const r = short * (big ? 0.0012 + rand() * 0.0016 : 0.00035 + rand() * 0.0007);
-    ctx.fillStyle = `rgba(245,240,230,${0.4 + rand() * 0.45})`;
-    for (let j = 0; j < 3; j++) {
-      ctx.beginPath();
-      ctx.arc(cx + (rand() - 0.5) * r * 1.4, cy + (rand() - 0.5) * r * 1.4, r * (0.5 + rand() * 0.6), 0, Math.PI * 2);
-      ctx.fill();
+  const ink = dark ? [12, 10, 9] : [246, 242, 234];
+
+  // Where dust gathers: a few clusters, plus a scatter everywhere.
+  const clusters = [];
+  const nc = 1 + Math.floor(rand() * 4);
+  for (let i = 0; i < nc; i++) clusters.push({ x: rand(), y: rand(), s: 0.05 + rand() * 0.18 });
+  const count = Math.round((amount * amount * 70 + amount * 8) * areaK);
+  for (let i = 0; i < count; i++) {
+    let fx, fy;
+    if (rand() < 0.55) {
+      const c = clusters[Math.floor(rand() * clusters.length)];
+      fx = c.x + gauss(rand) * c.s; fy = c.y + gauss(rand) * c.s * 0.8;
+    } else { fx = rand(); fy = rand(); }
+    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) continue;
+    const cx = x0 + fx * imgW, cy = y0 + fy * imgH;
+    // Long-tailed sizes: mostly specks, now and then a real fleck.
+    const r = short * Math.min(0.006, 0.00028 / Math.pow(Math.max(0.02, rand()), 0.7));
+    const sharp = rand();                               // 0 = out of focus, 1 = crisp
+    const alpha = (0.35 + rand() * 0.55) * (0.55 + sharp * 0.45);
+    const n = 6 + Math.floor(rand() * 5);
+    const shape = new Path2D();
+    const rot = rand() * Math.PI * 2, stretch = 0.6 + rand() * 0.8;
+    for (let k = 0; k <= n; k++) {
+      const a = (k / n) * Math.PI * 2;
+      const rr = r * (0.6 + rand() * 0.6);
+      const px = Math.cos(a) * rr * stretch, py = Math.sin(a) * rr;
+      const X = cx + px * Math.cos(rot) - py * Math.sin(rot), Y = cy + px * Math.sin(rot) + py * Math.cos(rot);
+      if (k) shape.lineTo(X, Y); else shape.moveTo(X, Y);
     }
+    ctx.filter = sharp < 0.5 ? `blur(${(r * (1.2 - sharp * 2)).toFixed(2)}px)` : 'none';
+    ctx.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},${alpha.toFixed(3)})`;
+    ctx.fill(shape);
   }
-  const hairs = Math.floor(amount * 3 + rand() * amount * 2);
-  for (let h = 0; h < hairs; h++) {
-    const hx = x0 + rand() * imgW, hy = y0 + rand() * imgH, len = short * (0.03 + rand() * 0.07);
+  ctx.filter = 'none';
+
+  // Fibres: tapered, curving, sometimes soft. Not on every photo.
+  const fibres = Math.floor(amount * (0.5 + rand() * 2.5) * areaK + (rand() < amount ? 1 : 0));
+  for (let h = 0; h < fibres; h++) {
+    const len = short * (0.02 + Math.pow(rand(), 2) * 0.12);
+    let px = x0 + rand() * imgW, py = y0 + rand() * imgH;
     let a = rand() * Math.PI * 2;
-    ctx.strokeStyle = `rgba(240,235,225,${0.35 + rand() * 0.3})`;
-    ctx.lineWidth = Math.max(0.6, short * 0.0004);
-    ctx.beginPath();
-    let px = hx, py = hy;
-    ctx.moveTo(px, py);
-    for (let i = 0; i < 14; i++) {
-      a += (rand() - 0.5) * 0.7;
-      px += Math.cos(a) * len / 14; py += Math.sin(a) * len / 14;
-      ctx.lineTo(px, py);
+    const bend = (rand() - 0.5) * 0.5;
+    const steps = 24;
+    const width = Math.max(0.5, short * (0.00025 + rand() * 0.0005));
+    const alpha = 0.25 + rand() * 0.45;
+    ctx.filter = rand() < 0.4 ? `blur(${(width * 0.8).toFixed(2)}px)` : 'none';
+    ctx.lineCap = 'round';
+    for (let i = 0; i < steps; i++) {
+      a += bend * 0.3 + (rand() - 0.5) * 0.25;
+      const nx = px + Math.cos(a) * len / steps, ny = py + Math.sin(a) * len / steps;
+      const t = i / steps;
+      ctx.lineWidth = width * (0.35 + Math.sin(Math.PI * t) * 0.9);   // tapered ends
+      ctx.strokeStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},${(alpha * (0.6 + Math.sin(Math.PI * t) * 0.4)).toFixed(3)})`;
+      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(nx, ny); ctx.stroke();
+      px = nx; py = ny;
     }
-    ctx.stroke();
   }
   ctx.restore();
 }
@@ -196,24 +270,87 @@ export function dateText(date) {
   return `'${p(d.getFullYear() % 100)} ${p(d.getMonth() + 1)} ${p(d.getDate())}`;
 }
 
-function drawDateStamp(ctx, x0, y0, imgW, imgH, date) {
+// Seven-segment digits, as a camera date back's LEDs draw them.
+const SEGMENTS = {
+  '0': 'abcdef', '1': 'bc', '2': 'abged', '3': 'abgcd', '4': 'fgbc', '5': 'afgcd',
+  '6': 'afgedc', '7': 'abc', '8': 'abcdefg', '9': 'abcdfg',
+};
+function segPath(ch, x, y, w, h, t) {
+  const sk = w * 0.12; // slightly italic, like most date backs
+  const P = (px, py) => [x + px * w + (1 - py) * sk, y + py * h];
+  const segs = {
+    a: [[0.12, 0], [0.88, 0]], b: [[1, 0.06], [1, 0.47]], c: [[1, 0.53], [1, 0.94]],
+    d: [[0.12, 1], [0.88, 1]], e: [[0, 0.53], [0, 0.94]], f: [[0, 0.06], [0, 0.47]], g: [[0.12, 0.5], [0.88, 0.5]],
+  };
+  const path = new Path2D();
+  for (const s of SEGMENTS[ch] || '') {
+    const [[ax, ay], [bx, by]] = segs[s];
+    const [X1, Y1] = P(ax, ay), [X2, Y2] = P(bx, by);
+    const horiz = Math.abs(Y2 - Y1) < Math.abs(X2 - X1);
+    const dx = horiz ? 0 : t / 2, dy = horiz ? t / 2 : 0;
+    path.moveTo(X1 - dx, Y1 - dy); path.lineTo(X2 - dx, Y2 - dy);
+    path.lineTo(X2 + dx, Y2 + dy); path.lineTo(X1 + dx, Y1 + dy); path.closePath();
+  }
+  return path;
+}
+
+// The date is exposed onto the film by orange LEDs: soft-edged, each digit a
+// little different in density, with a red-orange bloom that shows on dark areas
+// and nearly vanishes on bright ones. Size, position and angle vary per photo.
+function drawDateStamp(ctx, x0, y0, imgW, imgH, date, seed) {
+  const rand = rng(((seed || 7) * 40503 + 17) >>> 0);
   const short = Math.min(imgW, imgH);
-  const size = short * 0.042;
+  const h = short * (0.036 + rand() * 0.008);
+  const w = h * 0.52, gap = h * 0.2, t = h * 0.13;
   const text = dateText(date);
+  const glyphs = [];
+  let x = 0;
+  for (const ch of text) {
+    if (ch === "'") { glyphs.push({ ch, x }); x += w * 0.45; continue; }
+    if (ch === ' ') { x += w * 0.7; continue; }
+    glyphs.push({ ch, x }); x += w + gap;
+  }
+  const totalW = x;
+  const pad = Math.ceil(h * 1.2);
+  const off = document.createElement('canvas');
+  off.width = Math.ceil(totalW + pad * 2); off.height = Math.ceil(h + pad * 2);
+  const o = off.getContext('2d');
+  o.translate(pad, pad);
+  for (const g of glyphs) {
+    o.fillStyle = `rgba(255,255,255,${(0.72 + rand() * 0.28).toFixed(3)})`;
+    const jy = (rand() - 0.5) * h * 0.03;
+    if (g.ch === "'") {
+      o.beginPath(); o.ellipse(g.x + w * 0.2, jy + h * 0.1, t * 0.45, t * 0.9, 0.3, 0, Math.PI * 2); o.fill();
+    } else {
+      o.fill(segPath(g.ch, g.x, jy, w, h, t));
+    }
+  }
+  const tinted = (colour) => {
+    const c = document.createElement('canvas');
+    c.width = off.width; c.height = off.height;
+    const cx = c.getContext('2d');
+    cx.drawImage(off, 0, 0);
+    cx.globalCompositeOperation = 'source-in';
+    cx.fillStyle = colour;
+    cx.fillRect(0, 0, c.width, c.height);
+    return c;
+  };
+  const bloom = tinted('rgb(255,70,10)');
+  const core = tinted('rgb(255,170,70)');
+  const px = x0 + imgW - short * (0.05 + rand() * 0.03) - totalW - pad;
+  const py = y0 + imgH - short * (0.045 + rand() * 0.03) - h - pad;
   ctx.save();
-  ctx.font = `600 ${size}px "DSEG7 Classic", "Digital-7", ui-monospace, "DejaVu Sans Mono", monospace`;
-  ctx.textAlign = 'right';
-  ctx.textBaseline = 'alphabetic';
-  const x = x0 + imgW - short * 0.06, y = y0 + imgH - short * 0.055;
+  ctx.translate(px + off.width / 2, py + off.height / 2);
+  ctx.rotate((rand() - 0.5) * 0.012);
+  ctx.translate(-off.width / 2, -off.height / 2);
+  // 'screen' adds light, so the stamp all but disappears on bright areas, like a real exposure.
   ctx.globalCompositeOperation = 'screen';
-  ctx.shadowColor = 'rgba(255, 110, 20, 0.9)';
-  ctx.shadowBlur = size * 0.5;
-  ctx.fillStyle = 'rgba(255, 150, 50, 0.85)';
-  if ('letterSpacing' in ctx) ctx.letterSpacing = `${size * 0.08}px`;
-  ctx.fillText(text, x, y);
-  ctx.shadowBlur = size * 0.12;
-  ctx.fillStyle = 'rgba(255, 196, 120, 0.75)';
-  ctx.fillText(text, x, y);
+  ctx.globalAlpha = 0.55 + rand() * 0.2;
+  ctx.filter = `blur(${(h * (0.22 + rand() * 0.12)).toFixed(1)}px)`;
+  ctx.drawImage(bloom, 0, 0);
+  ctx.globalAlpha = 0.8 + rand() * 0.15;
+  ctx.filter = `blur(${(h * (0.025 + rand() * 0.03)).toFixed(2)}px)`;
+  ctx.drawImage(core, 0, 0);
   ctx.restore();
 }
 

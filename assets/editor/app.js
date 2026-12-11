@@ -99,7 +99,7 @@ function frameOpts(p = state.params) {
   const s = STOCK_BY_ID[p.stock];
   return {
     family: s.family, bw: !!s.bw, iso: s.iso || '', seed: engine.seed, frameNo: 1 + (engine.seed % 35),
-    dust: p.dust || 0, dateStamp: !!p.dateStamp, date: state.photo?.date,
+    dust: p.dust || 0, dateStamp: !!p.dateStamp, date: state.photo?.date, variation: p.variation || 0,
   };
 }
 
@@ -378,6 +378,10 @@ function buildStocks() {
     });
   segButtons($('aspectList'), ASPECTS.map(([id, label]) => [id, label]), (id) => setAspect(id));
   $('dateStamp').addEventListener('change', (e) => { state.params.dateStamp = e.target.checked; requestRender(); commit(); });
+  $('btnShuffle').addEventListener('click', () => {
+    state.params.variation = (state.params.variation || 0) + 1;
+    requestRender(); commit();
+  });
 }
 
 function chooseStock(id) {
@@ -853,7 +857,7 @@ async function loadRecipes() {
 }
 
 // Settings that belong to one photo and are not part of a "look".
-const PER_PHOTO = ['crop', 'angle', 'aspect', 'exposure', 'touched'];
+const PER_PHOTO = ['crop', 'angle', 'aspect', 'exposure', 'touched', 'variation'];
 function lookOf(p) {
   const out = clone(p);
   for (const k of PER_PHOTO) delete out[k];
