@@ -316,7 +316,7 @@ export function defaultParams(stockId = 'portra400') {
     contrast: 0, highlights: 0, shadows: 0, saturation: 0, fade: 0,
     ...stockDefaults(stockId),
     grainSize: 1, grainRough: 0, glowThreshold: 0,
-    vignette: 0, frame: 'none', bwFilter: 'none',
+    vignette: 0, dust: 0, frame: 'none', bwFilter: 'none',
     touched: [],
   };
 }

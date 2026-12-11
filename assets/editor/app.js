@@ -68,15 +68,15 @@ function requestRender() {
   });
 }
 
-function frameOpts() {
-  const s = STOCK_BY_ID[state.params.stock];
-  return { family: s.family, bw: !!s.bw, iso: s.iso || '', seed: engine.seed, frameNo: 1 + (engine.seed % 35) };
+function frameOpts(p = state.params) {
+  const s = STOCK_BY_ID[p.stock];
+  return { family: s.family, bw: !!s.bw, iso: s.iso || '', seed: engine.seed, frameNo: 1 + (engine.seed % 35), dust: p.dust || 0 };
 }
 
 function drawView() {
-  const p = state.compare ? { ...defaultParams('neutral'), exposure: state.params.exposure, frame: 'none', grain: 0, halation: 0, bloom: 0 } : state.params;
+  const p = state.compare ? { ...defaultParams('neutral'), exposure: state.params.exposure, frame: 'none', grain: 0, halation: 0, bloom: 0, dust: 0 } : state.params;
   const canvas = engine.render(state.src, p, state.photo.refH);
-  composeInto(view, canvas, p.frame, frameOpts());
+  composeInto(view, canvas, p.frame, frameOpts(p));
 }
 
 let thumbTimer;
@@ -123,6 +123,7 @@ const SLIDERS = {
   ],
   frame: [
     { key: 'vignette', label: 'Vignette', min: -0.6, max: 1.2, step: 0.01, fmt: pct },
+    { key: 'dust', label: 'Dust', min: 0, max: 1, step: 0.01, fmt: pct0 },
   ],
 };
 function pct(v) { return `${v > 0 ? '+' : ''}${Math.round(v * 100)}`; }

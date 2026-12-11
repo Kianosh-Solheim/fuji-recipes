@@ -52,6 +52,7 @@ export function drawFrame(ctx, type, imgW, imgH, opts = {}) {
     drawStrip(ctx, m, imgW, imgH, W, H, opts);
   }
   ctx.restore();
+  drawDust(ctx, m.l, m.t, imgW, imgH, opts.dust, opts.seed);
   return { W, H, m };
 }
 
@@ -142,33 +143,43 @@ function drawScan(ctx, m, imgW, imgH, W, H, short, rand) {
   ctx.fill(carrier, 'evenodd');
   ctx.restore();
 
-  // 3. Dust: specks on a negative print as light marks, plus the odd fibre.
+}
+
+// Dust and the odd fibre, as white marks (dust on a negative prints light).
+// amount 0..1. Positions are relative to the image, so preview and export match.
+function drawDust(ctx, x0, y0, imgW, imgH, amount, seed) {
+  if (!(amount > 0)) return;
+  const rand = rng((seed || 7) * 31 + 5);
+  const short = Math.min(imgW, imgH);
   ctx.save();
   ctx.beginPath();
   ctx.rect(x0, y0, imgW, imgH);
   ctx.clip();
-  const specks = 6 + Math.floor(rand() * 8);
+  const specks = Math.round(amount * amount * 60 + amount * 6);
   for (let i = 0; i < specks; i++) {
     const cx = x0 + rand() * imgW, cy = y0 + rand() * imgH;
-    const r = short * (0.0004 + rand() * 0.0011);
-    ctx.fillStyle = `rgba(245,240,230,${0.45 + rand() * 0.4})`;
+    // Mostly tiny specks, a few larger flecks.
+    const big = rand() < 0.12;
+    const r = short * (big ? 0.0012 + rand() * 0.0016 : 0.00035 + rand() * 0.0007);
+    ctx.fillStyle = `rgba(245,240,230,${0.4 + rand() * 0.45})`;
     for (let j = 0; j < 3; j++) {
       ctx.beginPath();
       ctx.arc(cx + (rand() - 0.5) * r * 1.4, cy + (rand() - 0.5) * r * 1.4, r * (0.5 + rand() * 0.6), 0, Math.PI * 2);
       ctx.fill();
     }
   }
-  if (rand() < 0.7) {
-    const hx = x0 + rand() * imgW, hy = y0 + rand() * imgH, len = short * (0.03 + rand() * 0.05);
+  const hairs = Math.floor(amount * 3 + rand() * amount * 2);
+  for (let h = 0; h < hairs; h++) {
+    const hx = x0 + rand() * imgW, hy = y0 + rand() * imgH, len = short * (0.03 + rand() * 0.07);
     let a = rand() * Math.PI * 2;
-    ctx.strokeStyle = 'rgba(240,235,225,0.5)';
+    ctx.strokeStyle = `rgba(240,235,225,${0.35 + rand() * 0.3})`;
     ctx.lineWidth = Math.max(0.6, short * 0.0004);
     ctx.beginPath();
-    ctx.moveTo(hx, hy);
     let px = hx, py = hy;
-    for (let i = 0; i < 12; i++) {
+    ctx.moveTo(px, py);
+    for (let i = 0; i < 14; i++) {
       a += (rand() - 0.5) * 0.7;
-      px += Math.cos(a) * len / 12; py += Math.sin(a) * len / 12;
+      px += Math.cos(a) * len / 14; py += Math.sin(a) * len / 14;
       ctx.lineTo(px, py);
     }
     ctx.stroke();
