@@ -55,7 +55,7 @@ export function drawFrame(ctx, type, imgW, imgH, opts = {}) {
   }
   ctx.restore();
   drawDust(ctx, m.l, m.t, imgW, imgH, opts.dust, seed, opts.family === 'Slide');
-  if (opts.dateStamp) drawDateStamp(ctx, m.l, m.t, imgW, imgH, opts.date, seed);
+  if (opts.dateStamp) drawDateStamp(ctx, m.l, m.t, imgW, imgH, opts.date, seed, opts.stampStyle, opts.stampFormat, opts.stampColour);
   return { W, H, m };
 }
 
@@ -280,19 +280,39 @@ function drawDust(ctx, x0, y0, imgW, imgH, amount, seed, dark) {
 
 // The orange date imprint of 90s compact cameras: 'YY MM DD, bottom right,
 // with the soft glow the LEDs left on the film.
-export function dateText(date) {
+export const STAMP_STYLES = [['led', 'LED'], ['lcd', 'Slim LCD'], ['dot', 'Dot matrix'], ['type', 'Typewriter']];
+export const STAMP_FORMATS = [['ymd', "'YY MM DD"], ['mdy', "MM DD 'YY"], ['dmy', "DD MM 'YY"], ['time', 'Date + time']];
+export const STAMP_COLOURS = {
+  orange: { bloom: 'rgb(255,70,10)', core: 'rgb(255,170,70)' },
+  red: { bloom: 'rgb(255,30,10)', core: 'rgb(255,90,60)' },
+  yellow: { bloom: 'rgb(255,150,20)', core: 'rgb(255,215,110)' },
+};
+
+export function dateText(date, format = 'ymd') {
   const d = date instanceof Date && !isNaN(date) ? date : new Date();
   const p = (n) => String(n).padStart(2, '0');
-  return `'${p(d.getFullYear() % 100)} ${p(d.getMonth() + 1)} ${p(d.getDate())}`;
+  const y = `'${p(d.getFullYear() % 100)}`, m = p(d.getMonth() + 1), day = p(d.getDate());
+  if (format === 'mdy') return `${m} ${day} ${y}`;
+  if (format === 'dmy') return `${day} ${m} ${y}`;
+  if (format === 'time') return `${y} ${m} ${day}  ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${y} ${m} ${day}`;
 }
+
+// 5x7 dot-matrix digits (rows top to bottom, 5 bits each).
+const DOTS = {
+  '0': [14, 17, 19, 21, 25, 17, 14], '1': [4, 12, 4, 4, 4, 4, 14], '2': [14, 17, 1, 2, 4, 8, 31],
+  '3': [31, 2, 4, 2, 1, 17, 14], '4': [2, 6, 10, 18, 31, 2, 2], '5': [31, 16, 30, 1, 1, 17, 14],
+  '6': [6, 8, 16, 30, 17, 17, 14], '7': [31, 1, 2, 4, 8, 8, 8], '8': [14, 17, 17, 14, 17, 17, 14],
+  '9': [14, 17, 17, 15, 1, 2, 12], ':': [0, 12, 12, 0, 12, 12, 0],
+};
 
 // Seven-segment digits, as a camera date back's LEDs draw them.
 const SEGMENTS = {
   '0': 'abcdef', '1': 'bc', '2': 'abged', '3': 'abgcd', '4': 'fgbc', '5': 'afgcd',
   '6': 'afgedc', '7': 'abc', '8': 'abcdefg', '9': 'abcdfg',
 };
-function segPath(ch, x, y, w, h, t) {
-  const sk = w * 0.12; // slightly italic, like most date backs
+function segPath(ch, x, y, w, h, t, skew = 0.12) {
+  const sk = w * skew; // slightly italic, like most date backs
   const P = (px, py) => [x + px * w + (1 - py) * sk, y + py * h];
   const segs = {
     a: [[0.12, 0], [0.88, 0]], b: [[1, 0.06], [1, 0.47]], c: [[1, 0.53], [1, 0.94]],
@@ -313,17 +333,19 @@ function segPath(ch, x, y, w, h, t) {
 // The date is exposed onto the film by orange LEDs: soft-edged, each digit a
 // little different in density, with a red-orange bloom that shows on dark areas
 // and nearly vanishes on bright ones. Size, position and angle vary per photo.
-function drawDateStamp(ctx, x0, y0, imgW, imgH, date, seed) {
+function drawDateStamp(ctx, x0, y0, imgW, imgH, date, seed, style = 'led', format = 'ymd', colour = 'orange') {
   const rand = rng(((seed || 7) * 40503 + 17) >>> 0);
   const short = Math.min(imgW, imgH);
   const h = short * (0.036 + rand() * 0.008);
-  const w = h * 0.52, gap = h * 0.2, t = h * 0.13;
-  const text = dateText(date);
+  const w = h * (style === 'dot' ? 0.62 : style === 'type' ? 0.6 : 0.52), gap = h * 0.2;
+  const t = h * (style === 'lcd' ? 0.075 : 0.13);
+  const text = dateText(date, format);
   const glyphs = [];
   let x = 0;
   for (const ch of text) {
     if (ch === "'") { glyphs.push({ ch, x }); x += w * 0.45; continue; }
     if (ch === ' ') { x += w * 0.7; continue; }
+    if (ch === ':') { glyphs.push({ ch, x }); x += w * 0.5; continue; }
     glyphs.push({ ch, x }); x += w + gap;
   }
   const totalW = x;
@@ -335,10 +357,24 @@ function drawDateStamp(ctx, x0, y0, imgW, imgH, date, seed) {
   for (const g of glyphs) {
     o.fillStyle = `rgba(255,255,255,${(0.72 + rand() * 0.28).toFixed(3)})`;
     const jy = (rand() - 0.5) * h * 0.03;
-    if (g.ch === "'") {
-      o.beginPath(); o.ellipse(g.x + w * 0.2, jy + h * 0.1, t * 0.45, t * 0.9, 0.3, 0, Math.PI * 2); o.fill();
+    if (style === 'type') {
+      // Typewriter-style imprint (some 70s and 80s backs used a printed mask).
+      o.font = `700 ${h * 1.15}px "Courier New", Courier, "Nimbus Mono PS", monospace`;
+      o.textBaseline = 'top';
+      o.fillText(g.ch, g.x, jy - h * 0.08);
+    } else if (style === 'dot' && DOTS[g.ch]) {
+      const rows = DOTS[g.ch], cw = w / 5, rh = h / 7, r = Math.min(cw, rh) * 0.38;
+      for (let ry = 0; ry < 7; ry++) {
+        for (let cx = 0; cx < 5; cx++) {
+          if (rows[ry] & (16 >> cx)) { o.beginPath(); o.arc(g.x + (cx + 0.5) * cw, jy + (ry + 0.5) * rh, r, 0, Math.PI * 2); o.fill(); }
+        }
+      }
+    } else if (g.ch === "'") {
+      o.beginPath(); o.ellipse(g.x + w * 0.2, jy + h * 0.1, Math.max(t, h * 0.08) * 0.45, Math.max(t, h * 0.08) * 0.9, 0.3, 0, Math.PI * 2); o.fill();
+    } else if (g.ch === ':') {
+      for (const yy of [0.3, 0.7]) { o.beginPath(); o.arc(g.x + w * 0.2, jy + h * yy, h * 0.06, 0, Math.PI * 2); o.fill(); }
     } else {
-      o.fill(segPath(g.ch, g.x, jy, w, h, t));
+      o.fill(segPath(g.ch, g.x, jy, w, h, t, style === 'lcd' ? 0 : 0.12));
     }
   }
   const tinted = (colour) => {
@@ -351,8 +387,9 @@ function drawDateStamp(ctx, x0, y0, imgW, imgH, date, seed) {
     cx.fillRect(0, 0, c.width, c.height);
     return c;
   };
-  const bloom = tinted('rgb(255,70,10)');
-  const core = tinted('rgb(255,170,70)');
+  const col = STAMP_COLOURS[colour] || STAMP_COLOURS.orange;
+  const bloom = tinted(col.bloom);
+  const core = tinted(col.core);
   const px = x0 + imgW - short * (0.05 + rand() * 0.03) - totalW - pad;
   const py = y0 + imgH - short * (0.045 + rand() * 0.03) - h - pad;
 
@@ -474,4 +511,86 @@ export function composeInto(canvas, image, type, opts) {
   ctx.drawImage(image, m.l, m.t);
   drawFrame(ctx, type, image.width, image.height, opts);
   return { W, H, m };
+}
+
+// ---------------------------------------------------------------- motion-picture dirt
+// Per-frame marks for video, as on a projected release print:
+//  - negative dirt prints white, positive (print) dirt prints black; both change every frame
+//  - a scratch runs down the frame for a stretch of frames, wandering slightly
+//  - now and then a soft chemical/bleach stain flashes for two or three frames
+// Deterministic per frame number, so preview and export match. Cheap enough for every frame.
+export function drawFilmDirt(ctx, w, h, frameNo, seed, amount) {
+  if (!(amount > 0)) return;
+  const frame = rng(((seed * 2654435761) ^ Math.imul(frameNo + 1, 2246822519)) >>> 0);
+  const short = Math.min(w, h);
+  ctx.save();
+  const specks = Math.floor(amount * amount * 10 * frame() + (frame() < amount * 0.8 ? 1 : 0));
+  for (let i = 0; i < specks; i++) {
+    const white = frame() < 0.6;
+    const x = frame() * w, y = frame() * h;
+    const r = short * (0.0008 + Math.pow(frame(), 3) * 0.006);
+    ctx.fillStyle = white ? `rgba(245,240,228,${(0.5 + frame() * 0.45).toFixed(2)})` : `rgba(8,6,5,${(0.5 + frame() * 0.45).toFixed(2)})`;
+    ctx.beginPath();
+    const n = 7, rot = frame() * 6.28, st = 0.3 + frame() * 0.7;
+    for (let k = 0; k <= n; k++) {
+      const a = (k / n) * Math.PI * 2, rr = r * (0.5 + frame() * 0.7);
+      const ex = Math.cos(a) * rr, ey = Math.sin(a) * rr * st;
+      const X = x + ex * Math.cos(rot) - ey * Math.sin(rot), Y = y + ex * Math.sin(rot) + ey * Math.cos(rot);
+      if (k) ctx.lineTo(X, Y); else ctx.moveTo(X, Y);
+    }
+    ctx.fill();
+    // Fine hairs on the gate show up as squiggles now and then.
+    if (frame() < 0.08) {
+      ctx.strokeStyle = white ? 'rgba(240,235,225,0.55)' : 'rgba(10,8,6,0.6)';
+      ctx.lineWidth = Math.max(0.7, short * 0.0008);
+      ctx.beginPath();
+      let px = x, py = y, a = frame() * 6.28;
+      ctx.moveTo(px, py);
+      for (let k = 0; k < 12; k++) { a += (frame() - 0.5) * 0.9; px += Math.cos(a) * short * 0.006; py += Math.sin(a) * short * 0.006; ctx.lineTo(px, py); }
+      ctx.stroke();
+    }
+  }
+  // Scratches: decided per stretch of 24 frames, wandering a little frame to frame.
+  const block = Math.floor(frameNo / 24);
+  const sb = rng(((seed * 40503) ^ Math.imul(block + 7, 3266489917)) >>> 0);
+  if (sb() < amount * 0.45) {
+    const x0 = sb() * w, light = sb() < 0.7;
+    const drift = Math.sin(frameNo * 0.37 + sb() * 6) * short * 0.002;
+    ctx.strokeStyle = light ? `rgba(235,232,220,${(0.18 + sb() * 0.25).toFixed(2)})` : `rgba(10,8,6,${(0.2 + sb() * 0.25).toFixed(2)})`;
+    ctx.lineWidth = Math.max(0.8, short * (0.0006 + sb() * 0.0012));
+    ctx.beginPath();
+    ctx.moveTo(x0 + drift, 0);
+    for (let y = 0; y <= h; y += h / 8) ctx.lineTo(x0 + drift + Math.sin(y / h * 3 + block) * short * 0.002, y);
+    ctx.stroke();
+  }
+  // Chemical stain: rare, soft, warm or cyan, for a couple of frames.
+  const stainBlock = Math.floor(frameNo / 3);
+  const ss = rng(((seed * 9301) ^ Math.imul(stainBlock + 3, 2654435761)) >>> 0);
+  if (ss() < amount * 0.025) {
+    const cx = ss() * w, cy = ss() * h, rad = short * (0.05 + ss() * 0.15);
+    const warm = ss() < 0.6;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+    g.addColorStop(0, warm ? 'rgba(255,190,120,0.22)' : 'rgba(120,220,230,0.18)');
+    g.addColorStop(0.6, warm ? 'rgba(255,170,90,0.10)' : 'rgba(110,200,220,0.08)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+  }
+  ctx.restore();
+}
+
+// Gate weave and flicker for time t (seconds) and frame number.
+// Returns { weave: [dx, dy, angle, zoom] in source pixels for a frame `h` tall, ev }.
+export function motionAt(t, frameNo, seed, weaveAmt, flickerAmt, h) {
+  const j = rng(((seed * 69069) ^ Math.imul(frameNo + 11, 2246822519)) >>> 0);
+  const ph = (k) => ((Math.sin(seed * 0.001 + k * 12.9898) * 43758.5453) % 1) * Math.PI * 2;
+  const A = weaveAmt * 0.0022 * h;
+  // Slow wander plus a little frame-to-frame jitter from the pull-down claw.
+  const dx = A * (0.55 * Math.sin(2 * Math.PI * 0.83 * t + ph(1)) + 0.25 * Math.sin(2 * Math.PI * 2.7 * t + ph(2)) + 0.35 * (j() - 0.5));
+  const dy = A * 1.3 * (0.5 * Math.sin(2 * Math.PI * 1.13 * t + ph(3)) + 0.3 * Math.sin(2 * Math.PI * 3.1 * t + ph(4)) + 0.45 * (j() - 0.5));
+  const angle = weaveAmt * 0.0005 * Math.sin(2 * Math.PI * 0.6 * t + ph(5));
+  const zoom = 1 - weaveAmt * 0.01;          // hide the moving edges
+  const ev = flickerAmt * (0.05 * Math.sin(2 * Math.PI * 1.9 * t + ph(6)) + 0.04 * Math.sin(2 * Math.PI * 7.3 * t + ph(7)) + 0.05 * (j() - 0.5));
+  return { weave: [dx, dy, angle, zoom], ev };
 }

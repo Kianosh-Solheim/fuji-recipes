@@ -18,6 +18,7 @@ const ERA = {
     stocks: {
       night: 'eastman1970', tungsten: 'eastman1970', contrast: 'eastman1970', flat: 'eastman1970',
       daylight: 'kodachrome64', colourful: 'kodachrome64', mono: 'trix400',
+      video: 'feature70',
     },
     finish: { fade: 0.22, vignette: 0.45, soften: 0.75, mud: 0.7, dust: 0.25, frame: 'print', dateStamp: false, clarity: -0.1 },
     grain: 1.15, shift: { temp: 0.1, tint: 0.08 },   // dye fading leaves old prints warm and magenta

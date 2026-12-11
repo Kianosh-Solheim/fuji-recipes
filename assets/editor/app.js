@@ -4,9 +4,10 @@ import {
   defaultParams, stockDefaults, paramsFromRecipe,
 } from './stocks.js';
 import { decode, decodeRaw, kindOf, fit, autoExposure } from './decode.js';
-import { FRAMES, frameMargins, drawFrame, composeInto } from './frame.js';
+import { FRAMES, frameMargins, drawFrame, composeInto, STAMP_STYLES, STAMP_FORMATS } from './frame.js';
 import { VideoSession, isVideo } from './video.js';
 import { ERAS, suggest } from './suggest.js';
+import { INFO, infoButton, attachInfo } from './info.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -101,6 +102,7 @@ function frameOpts(p = state.params) {
   return {
     family: s.family, bw: !!s.bw, iso: s.iso || '', seed: engine.seed, frameNo: 1 + (engine.seed % 35),
     dust: p.dust || 0, dateStamp: !!p.dateStamp, date: state.photo?.date, variation: p.variation || 0,
+    stampStyle: p.stampStyle, stampFormat: p.stampFormat, stampColour: p.stampColour,
   };
 }
 
@@ -286,6 +288,7 @@ function buildSliders() {
       el.dataset.key = s.key;
       el.innerHTML = `<div class="top"><span title="Double-click to reset">${s.label}</span><span class="val"></span></div>
         <input type="range" min="${s.min}" max="${s.max}" step="${s.step}" aria-label="${s.label}">`;
+      if (INFO[s.key]) el.querySelector('.top span').after(infoButton(s.key));
       const input = el.querySelector('input');
       input.addEventListener('input', () => setParam(s.key, parseFloat(input.value)));
       input.addEventListener('change', () => { scheduleThumbs(); commit(); });
@@ -333,7 +336,12 @@ function syncAll() {
   pressed('#leakColours button', state.params.leakColour);
   pressed('#aspectList button', aspectKey(state.params.aspect));
   $('dateStamp').checked = !!state.params.dateStamp;
+  $('stampOptions').hidden = !state.params.dateStamp;
+  pressed('#stampStyle button', state.params.stampStyle || 'led');
+  pressed('#stampFormat button', state.params.stampFormat || 'ymd');
+  pressed('#stampColour button', state.params.stampColour || 'orange');
   pressed('#eraList button', currentEra());
+  syncVideoControls();
 }
 
 function segButtons(host, items, onPick) {
@@ -354,6 +362,7 @@ function buildStocks() {
     const sec = document.createElement('div');
     sec.className = 'family';
     sec.innerHTML = `<h3>${fam}</h3><div class="stocks"></div>`;
+    if (fam === FAMILIES[0]) sec.querySelector('h3').appendChild(infoButton('stocks'));
     const grid = sec.querySelector('.stocks');
     for (const s of STOCKS.filter((x) => x.family === fam && x.id !== 'neutral')) {
       const b = document.createElement('button');
@@ -382,7 +391,11 @@ function buildStocks() {
       syncAll(); requestRender(); commit();
     });
   segButtons($('aspectList'), ASPECTS.map(([id, label]) => [id, label]), (id) => setAspect(id));
-  $('dateStamp').addEventListener('change', (e) => { state.params.dateStamp = e.target.checked; requestRender(); commit(); });
+  $('dateStamp').addEventListener('change', (e) => { state.params.dateStamp = e.target.checked; syncAll(); requestRender(); commit(); });
+  const stampSeg = (id, items, key) => segButtons($(id), items, (v) => { state.params[key] = v; syncAll(); requestRender(); commit(); });
+  stampSeg('stampStyle', STAMP_STYLES, 'stampStyle');
+  stampSeg('stampFormat', STAMP_FORMATS, 'stampFormat');
+  stampSeg('stampColour', [['orange', 'Orange'], ['red', 'Red'], ['yellow', 'Yellow']], 'stampColour');
   $('btnShuffle').addEventListener('click', () => {
     state.params.variation = (state.params.variation || 0) + 1;
     requestRender(); commit();
@@ -584,6 +597,55 @@ function applySuggestion(eraId, { quiet = false } = {}) {
   $('suggestReason').textContent = res.reason;
   if (!quiet) { syncAll(); requestRender(); scheduleThumbs(); commit(); }
 }
+// Video effects: each is a switch (off by default) with a strength slider once on.
+const MOTION = [
+  { key: 'weave', label: 'Gate weave', hint: 'the frame drifting slightly in the gate', on: 0.5 },
+  { key: 'flicker', label: 'Flicker', hint: 'small exposure pulses between frames', on: 0.4 },
+  { key: 'dirt', label: 'Dirt, scratches and stains', hint: 'new marks every frame, as on a projected print', on: 0.4 },
+];
+function buildVideoControls() {
+  segButtons($('profileList'), [['auto', 'Auto'], ['standard', 'Standard'], ['flog', 'F-Log'], ['flog2', 'F-Log2']], (id) => {
+    state.params.profile = id; syncAll(); requestRender(); commit();
+  });
+  const host = $('motionToggles');
+  host.innerHTML = '';
+  for (const m of MOTION) {
+    const row = document.createElement('div');
+    row.className = 'motion';
+    row.dataset.key = m.key;
+    row.innerHTML = `<label class="check"><input type="checkbox"> <span>${m.label}<small class="hint">${m.hint}</small></span></label>
+      <input type="range" min="0.05" max="1" step="0.01" aria-label="${m.label} strength">`;
+    row.querySelector('label').appendChild(infoButton(m.key));
+    const box = row.querySelector('input[type=checkbox]');
+    const range = row.querySelector('input[type=range]');
+    box.addEventListener('change', () => {
+      state.params[m.key] = box.checked ? (state.params[`${m.key}Last`] || m.on) : 0;
+      syncAll(); requestRender(); commit();
+    });
+    range.addEventListener('input', () => { state.params[m.key] = parseFloat(range.value); state.params[`${m.key}Last`] = state.params[m.key]; requestRender(); });
+    range.addEventListener('change', () => commit());
+    host.appendChild(row);
+  }
+}
+function syncVideoControls() {
+  $('videoGroup').hidden = !state.video;
+  if (!state.video) return;
+  pressed('#profileList button', state.params.profile || 'auto');
+  const det = state.video.detected;
+  const prof = state.params.profile || 'auto';
+  $('profileNote').textContent = prof === 'auto'
+    ? (det ? 'Looks like log footage, decoded as F-Log2. Pick F-Log if you shot that.' : 'Looks like a normal (Rec.709) clip.')
+    : prof === 'standard' ? '' : 'Decoded to scene light before the film look.';
+  for (const m of MOTION) {
+    const row = document.querySelector(`.motion[data-key="${m.key}"]`);
+    const v = state.params[m.key] || 0;
+    row.querySelector('input[type=checkbox]').checked = v > 0;
+    const range = row.querySelector('input[type=range]');
+    range.hidden = !(v > 0);
+    range.value = v || m.on;
+  }
+}
+
 function buildEras() {
   segButtons($('eraList'), ERAS.map((e) => [e.id, e.label]), (id) => {
     store('filmlab:era', id);
@@ -1394,7 +1456,9 @@ async function openVideo(item) {
 async function start() {
   buildStocks();
   buildEras();
+  buildVideoControls();
   buildSliders();
+  attachInfo();
   syncAll();
   resetHistory();
   try {

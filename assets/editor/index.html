@@ -92,18 +92,18 @@
     <div class="tab-body">
       <section data-pane="film">
         <div class="group suggest">
-          <h3>Camera era</h3>
+          <h3 data-info="era">Camera era</h3>
           <div id="eraList" class="seg"></div>
-          <div class="row"><button id="btnSuggest" class="btn small">Suggest a look</button></div>
+          <div class="row"><button id="btnSuggest" class="btn small">Suggest a look</button><span data-info="suggest"></span></div>
           <p id="suggestReason" class="note"></p>
         </div>
         <div id="stockList"></div>
         <div class="group" id="recipeGroup" hidden>
-          <h3>Your recipes</h3>
+          <h3 data-info="recipes">Your recipes</h3>
           <div id="recipeList" class="chips"></div>
         </div>
         <div class="group">
-          <h3>Saved looks</h3>
+          <h3 data-info="presets">Saved looks</h3>
           <div id="presetList" class="chips"></div>
           <div class="row">
             <input id="presetName" type="text" placeholder="Name this look" maxlength="40">
@@ -115,11 +115,11 @@
         <div id="lightSliders"></div>
         <div class="row"><button id="btnAuto" class="btn small">Auto exposure</button><button id="btnResetLight" class="btn ghost small">Reset</button></div>
         <div class="group">
-          <h3>Detail</h3>
+          <h3 data-info="detail">Detail</h3>
           <div id="detailSliders"></div>
         </div>
         <div id="bwGroup" class="group" hidden>
-          <h3>Contrast filter</h3>
+          <h3 data-info="bwfilter">Contrast filter</h3>
           <div id="bwFilters" class="seg"></div>
         </div>
       </section>
@@ -131,23 +131,39 @@
         <div id="glowSliders"></div>
         <p class="note">Halation is the red glow film gets around bright lights. Bloom is a softer, wider haze.</p>
         <div class="group">
-          <h3>Light leak</h3>
+          <h3 data-info="leak">Light leak</h3>
           <div id="leakSliders"></div>
           <div id="leakColours" class="seg wrap"></div>
         </div>
       </section>
       <section data-pane="crop" hidden>
+        <h3 class="pane-title" data-info="crop">Crop and straighten</h3>
         <div id="aspectList" class="seg wrap"></div>
         <div class="row"><button id="btnFlipAspect" class="btn small">Portrait / landscape</button><button id="btnResetCrop" class="btn ghost small">Reset</button></div>
         <div id="cropSliders"></div>
         <p class="note">Drag inside the frame to move it, and its corners to resize. Straightening keeps the crop inside the photo.</p>
       </section>
       <section data-pane="frame" hidden>
+        <div id="videoGroup" class="group" hidden>
+          <h3 data-info="video">Video</h3>
+          <div class="note" style="margin:0 0 6px" data-info="profile">Picture profile</div>
+          <div id="profileList" class="seg wrap"></div>
+          <p id="profileNote" class="note"></p>
+          <div id="motionToggles"></div>
+        </div>
+        <h3 class="pane-title" data-info="frame">Frame</h3>
         <div id="frameList" class="seg wrap"></div>
         <div id="frameSliders"></div>
-        <label class="check"><input id="dateStamp" type="checkbox"> Date stamp <small>orange, like a 90s compact</small></label>
-        <div class="row"><button id="btnShuffle" class="btn small">Shuffle</button><span class="note" style="margin:0">New dust, edges and stamp placement. Every photo already gets its own.</span></div>
-        <div class="row"><button id="btnShuffle" class="btn small">Shuffle</button><span class="note" style="margin:0">New dust, edges and stamp placement. Every photo already gets its own.</span></div>
+        <label class="check" data-info="datestamp"><input id="dateStamp" type="checkbox"> Date stamp <small>orange, like a 90s compact</small></label>
+        <div id="stampOptions" hidden>
+          <div class="note stamp-label" data-info="stampStyle">Style</div>
+          <div id="stampStyle" class="seg wrap"></div>
+          <div class="note stamp-label">Order</div>
+          <div id="stampFormat" class="seg wrap"></div>
+          <div class="note stamp-label">Colour</div>
+          <div id="stampColour" class="seg wrap"></div>
+        </div>
+        <div class="row"><button id="btnShuffle" class="btn small">Shuffle</button><span data-info="shuffle"></span><span class="note" style="margin:0">New dust, edges and stamp placement. Every photo already gets its own.</span></div>
       </section>
     </div>
   </aside>
@@ -156,7 +172,7 @@
 <dialog id="exportDialog">
   <form method="dialog" class="export">
     <h2 id="exTitle">Export</h2>
-    <label>Size
+    <label><span data-info="exSize">Size</span>
       <select id="exSize">
         <option value="0">Full resolution</option>
         <option value="4096">4096 px long edge</option>
@@ -164,13 +180,13 @@
         <option value="1080">1080 px long edge</option>
       </select>
     </label>
-    <label id="exDevRow">RAW development
+    <label id="exDevRow"><span data-info="exDev">RAW development</span>
       <select id="exDev">
         <option value="best">Best quality (slower)</option>
         <option value="fast">Fast (fine detail slightly softer)</option>
       </select>
     </label>
-    <label>JPEG quality <output id="exQOut">92</output>
+    <label><span data-info="exQuality">JPEG quality <output id="exQOut">92</output></span>
       <input id="exQuality" type="range" min="60" max="100" value="92">
     </label>
     <div class="progress" hidden><div id="exBar"></div></div>

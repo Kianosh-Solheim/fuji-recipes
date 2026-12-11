@@ -7,6 +7,8 @@
 // an MP4 (mp4-muxer). Audio is decoded by the browser and re-encoded as AAC,
 // or Opus where AAC encoding isn't available.
 
+import { drawFilmDirt, motionAt } from './frame.js';
+
 const VIDEO_EXT = /\.(mov|mp4|m4v)$/i;
 export function isVideo(name) { return VIDEO_EXT.test(String(name)); }
 
@@ -65,6 +67,35 @@ function evenSize(w, h, maxLong) {
   return [Math.max(2, W), Math.max(2, H)];
 }
 
+// Log footage is flat: no true blacks, no bright whites, little saturation.
+// Returns 'flog2' when a frame looks like log (F-Log2 is the X100VI's usual log), else null.
+function detectLog(videoEl) {
+  try {
+    const c = document.createElement('canvas');
+    c.width = 96; c.height = 54;
+    const x = c.getContext('2d', { willReadFrequently: true });
+    x.drawImage(videoEl, 0, 0, 96, 54);
+    const d = x.getImageData(0, 0, 96, 54).data;
+    const ls = [];
+    let sat = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+      ls.push((0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255);
+      if (mx > 10) sat += (mx - mn) / mx;
+    }
+    ls.sort((a, b) => a - b);
+    const p2 = ls[Math.floor(ls.length * 0.02)], p98 = ls[Math.floor(ls.length * 0.98)];
+    sat /= ls.length;
+    return p2 > 0.07 && p98 < 0.86 && sat < 0.25 ? 'flog2' : null;
+  } catch { return null; }
+}
+
+// Which source decoding to use for the clip's profile setting.
+function sourceKind(profile, detected) {
+  const p = profile === 'auto' || !profile ? detected : profile;
+  return p === 'flog' ? 'flog' : p === 'flog2' ? 'flog2' : 'srgb8';
+}
+
 export class VideoSession {
   static async open(item, blob, engine, { videoEl, canvas }) {
     const s = new VideoSession();
@@ -88,8 +119,9 @@ export class VideoSession {
     });
     s.width = videoEl.videoWidth;
     s.height = videoEl.videoHeight;
+    s.detected = detectLog(videoEl);
     s.duration = videoEl.duration;
-    s.description = `${s.width} × ${s.height}  ${Math.round(s.duration)} s  ·  tap to play or pause`;
+    s.description = `${s.width} × ${s.height}  ${Math.round(s.duration)} s${s.detected ? '  ·  looks like log' : ''}  ·  tap to play or pause`;
     videoEl.play().catch(() => {});
     s.onTap = () => { if (videoEl.paused) videoEl.play(); else videoEl.pause(); };
     canvas.addEventListener('click', s.onTap);
@@ -112,16 +144,22 @@ export class VideoSession {
     const [w, h] = evenSize(this.width, this.height, 1280);
     if (this.small.width !== w || this.small.height !== h) { this.small.width = w; this.small.height = h; }
     this.small.getContext('2d').drawImage(this.video, 0, 0, w, h);
-    const src = this.engine.upload({ kind: 'srgb8', width: w, height: h, source: this.small });
-    // New grain every frame, like film moving through the gate.
-    if (!this.video.paused) this.frameNo++;
-    this.engine.seed = this.baseSeed + this.frameNo * 7919;
-    const out = this.engine.render(src, { ...this.params, frame: 'none', dust: 0, dateStamp: false }, this.height);
+    const kind = sourceKind(this.params.profile, this.detected);
+    const src = this.engine.upload({ kind, width: w, height: h, source: this.small });
+    // New grain, weave and dirt every frame, like film moving through the gate.
+    const fps = 24;
+    const frameNo = Math.floor(this.video.currentTime * fps);
+    this.engine.seed = this.baseSeed + frameNo * 7919;
+    const mo = motionAt(this.video.currentTime, frameNo, this.baseSeed, this.params.weave || 0, this.params.flicker || 0, h);
+    const p = { ...this.params, frame: 'none', dust: 0, dateStamp: false, exposure: (this.params.exposure || 0) + mo.ev };
+    const out = this.engine.render(src, p, this.height, { weave: mo.weave });
     this.engine.release(src);
     if (this.canvas.width !== out.width || this.canvas.height !== out.height) {
       this.canvas.width = out.width; this.canvas.height = out.height;
     }
-    this.canvas.getContext('2d').drawImage(out, 0, 0);
+    const ctx = this.canvas.getContext('2d');
+    ctx.drawImage(out, 0, 0);
+    drawFilmDirt(ctx, out.width, out.height, frameNo, this.baseSeed, this.params.dirt || 0);
   }
 
   close() {
@@ -223,6 +261,7 @@ export class VideoSession {
     evenCanvas.width = outW; evenCanvas.height = outH;
     const ectx = evenCanvas.getContext('2d');
     const p = { ...params, frame: 'none', dust: 0, dateStamp: false };
+    const kind = sourceKind(params.profile, this.detected);
     const total = vSamples.length;
     let done = 0, decError = null;
 
@@ -232,11 +271,15 @@ export class VideoSession {
           fctx.drawImage(frame, 0, 0, inW, inH);
           const ts = frame.timestamp, dur = frame.duration ?? Math.round(1e6 / fps);
           frame.close();
-          const src = this.engine.upload({ kind: 'srgb8', width: inW, height: inH, source: frameCanvas });
-          this.engine.seed = this.baseSeed + done * 7919;
-          const out = this.engine.render(src, p, inH);
+          const src = this.engine.upload({ kind, width: inW, height: inH, source: frameCanvas });
+          const t = ts / 1e6;
+          const frameNo = Math.round(t * fps);
+          this.engine.seed = this.baseSeed + frameNo * 7919;
+          const mo = motionAt(t, frameNo, this.baseSeed, params.weave || 0, params.flicker || 0, inH);
+          const out = this.engine.render(src, { ...p, exposure: (p.exposure || 0) + mo.ev }, inH, { weave: mo.weave });
           this.engine.release(src);
           ectx.drawImage(out, 0, 0, outW, outH);
+          drawFilmDirt(ectx, outW, outH, frameNo, this.baseSeed, params.dirt || 0);
           const vf = new VideoFrame(evenCanvas, { timestamp: ts, duration: dur });
           encoder.encode(vf, { keyFrame: done % Math.max(1, Math.round(fps * 2)) === 0 });
           vf.close();

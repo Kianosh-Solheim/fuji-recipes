@@ -30,6 +30,27 @@ precision highp usampler2D;
 #ifdef SRC16
 uniform usampler2D uSrc;
 vec3 fetchSrc(ivec2 p) { return vec3(texelFetch(uSrc, p, 0).rgb) / 65535.0; }
+#elif defined(SRC_FLOG) || defined(SRC_FLOG2)
+uniform sampler2D uSrc;
+// Fujifilm F-Log / F-Log2 (from Fujifilm's published curves) to scene-linear
+// reflectance, where 18 % grey is 0.18. Then F-Gamut (Rec.2020 primaries) to Rec.709.
+#ifdef SRC_FLOG
+const float FA = 0.555556, FB = 0.009468, FC = 0.344676, FD = 0.790453, FE = 8.735631, FF = 0.092864, FCUT = 0.100537775223865;
+#else
+const float FA = 5.555556, FB = 0.064829, FC = 0.245281, FD = 0.384316, FE = 8.799461, FF = 0.092864, FCUT = 0.100686685370811;
+#endif
+float flogToLin(float v) {
+  return v >= FCUT ? (pow(10.0, (v - FD) / FC) - FB) / FA : (v - FF) / FE;
+}
+const mat3 GAMUT2020TO709 = mat3(
+  1.6605, -0.1246, -0.0182,
+  -0.5876, 1.1329, -0.1006,
+  -0.0728, -0.0083, 1.1187);
+vec3 fetchSrc(ivec2 p) {
+  vec3 c = texelFetch(uSrc, p, 0).rgb;
+  vec3 l = vec3(flogToLin(c.r), flogToLin(c.g), flogToLin(c.b));
+  return max(GAMUT2020TO709 * l, 0.0);
+}
 #else
 uniform sampler2D uSrc;
 vec3 srgbToLin(vec3 c) {
@@ -116,6 +137,7 @@ uniform vec2 uSrcFull;       // size of the whole source image
 uniform vec2 uSrcOrigin;     // where the uploaded texture starts in it
 uniform vec2 uCropOrigin;    // crop corner, in source pixels before rotation
 uniform vec2 uCenter;        // rotation centre
+uniform vec4 uWeave;         // gate weave for this frame: offset x, y (source px), angle, zoom
 uniform mat2 uRot;
 uniform float uFootprint;    // full-resolution pixels per source pixel
 uniform float uRefH;         // full-resolution image height
@@ -205,6 +227,12 @@ void main() {
 
   // Crop and straighten.
   vec2 Q = uCropOrigin + vec2(gp) + 0.5;
+  // Gate weave: the frame sits a little differently in the gate each time.
+  if (uWeave.w != 1.0 || uWeave.x != 0.0 || uWeave.y != 0.0) {
+    vec2 q = (Q - uCenter) * uWeave.w;
+    float cw = cos(uWeave.z), sw = sin(uWeave.z);
+    Q = uCenter + vec2(cw * q.x - sw * q.y, sw * q.x + cw * q.y) + uWeave.xy;
+  }
   vec2 P = uCenter + uRot * (Q - uCenter);
   vec2 suv = P / uSrcFull;
 
@@ -438,7 +466,9 @@ export class FilmEngine {
   _prog(kind, name) {
     const key = name + ':' + kind;
     if (!this.programs[key]) {
-      const def = kind === 'linear16' ? '#define SRC16\n' : '';
+      const def = kind === 'linear16' ? '#define SRC16\n'
+        : kind === 'flog' ? '#define SRC_FLOG\n'
+          : kind === 'flog2' ? '#define SRC_FLOG2\n' : '';
       let src = name === 'glow' ? GLOW_FRAG : name === 'main' ? MAIN_FRAG : BLUR_FRAG;
       if (name !== 'blur') src = src.replace('precision highp float;', def + 'precision highp float;');
       this.programs[key] = program(this.gl, src);
@@ -545,7 +575,7 @@ export class FilmEngine {
     gl.uniform2i(g.u.uGlowSize, gw, gh);
     // JPEG/video white expands to about 4.0 in light (see fetchSrc), so only
     // near-white areas should glow: raise the thresholds to match.
-    const tk = src.kind === 'linear16' ? 1 : 2.0;
+    const tk = src.kind === 'srgb8' ? 2.0 : 1;
     gl.uniform2f(g.u.uThresh, r.halation.threshold * tk, r.bloom.threshold * tk);
     gl.uniform1f(g.u.uExposure, r.exposure + (src.kind === 'linear16' ? this.baseline : 0));
     gl.uniform3fv(g.u.uWB, wbMultipliers(r.temp, r.tint));
@@ -601,12 +631,14 @@ export class FilmEngine {
     gl.uniform2fv(u.uCropOrigin, geo.cropOrigin);
     gl.uniform2fv(u.uCenter, geo.center);
     gl.uniformMatrix2fv(u.uRot, false, geo.rot);
+    const wv = opts.weave || [0, 0, 0, 1];
+    gl.uniform4f(u.uWeave, wv[0], wv[1], wv[2], wv[3]);
     gl.uniform1f(u.uFootprint, opts.refH / S[1]);
     gl.uniform1f(u.uRefH, opts.refH);
     gl.uniform1f(u.uExposure, r.exposure + (src.kind === 'linear16' ? this.baseline : 0));
     gl.uniform3fv(u.uWB, wbMultipliers(r.temp, r.tint));
     gl.uniform1f(u.uHalAmt, glow.off ? 0 : r.halation.amount);
-    gl.uniform1f(u.uHalThresh, r.halation.threshold * (src.kind === 'linear16' ? 1 : 2.0));
+    gl.uniform1f(u.uHalThresh, r.halation.threshold * (src.kind === 'srgb8' ? 2.0 : 1));
     gl.uniform1f(u.uBloomAmt, glow.off ? 0 : r.bloom.amount);
     gl.uniform1f(u.uSharpen, r.sharpen);
     gl.uniform1f(u.uSoften, r.soften);
@@ -650,7 +682,8 @@ export class FilmEngine {
   }
 
   // Renders a whole-image (preview) source onto this.canvas.
-  render(src, params, refH) {
+  // extra: { weave: [dx, dy, angle, zoom] } for video frames.
+  render(src, params, refH, extra = {}) {
     const r = resolve(params);
     const out = outputSize(params, src.width, src.height);
     if (this.canvas.width !== out.w || this.canvas.height !== out.h) {
@@ -660,7 +693,7 @@ export class FilmEngine {
     const glow = this.computeGlow(src, r);
     this._main(src, r, glow, params, {
       fb: null, tileW: out.w, tileH: out.h, origin: [0, 0],
-      outW: out.w, outH: out.h, refH: refH || src.height, flipY: true,
+      outW: out.w, outH: out.h, refH: refH || src.height, flipY: true, weave: extra.weave,
     });
     return this.canvas;
   }
