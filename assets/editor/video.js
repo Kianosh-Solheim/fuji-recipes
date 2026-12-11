@@ -80,8 +80,8 @@ function rollFlashAt(t, duration) {
 }
 
 // Per-frame look: motion, flicker and roll flash folded into the params.
-function frameLook(params, t, frameNo, seed, h, duration) {
-  const mo = motionAt(t, frameNo, seed, params.weave || 0, params.flicker || 0, h);
+function frameLook(params, t, frameNo, seed, h, duration, sinceCut = Infinity) {
+  const mo = motionAt(t, frameNo, seed, params.weave || 0, params.flicker || 0, h, sinceCut);
   const p = { ...params, frame: 'none', dust: 0, dateStamp: false, exposure: (params.exposure || 0) + mo.ev };
   if (params.rollFlash) {
     const rf = rollFlashAt(t, duration);
@@ -331,12 +331,21 @@ export class Project {
 
   // Shared by preview and export: titles, film look, dirt and gate for timeline
   // time T. Draws the result into outCtx, resizing its canvas when `fit` is set.
+  // Frames since the last cut between clips (none before the first clip).
+  sinceCut(T) {
+    let since = Infinity;
+    for (const l of this.layout().slice(1)) if (T + 1e-6 >= l.start) since = Math.max(0, Math.floor((T - l.start) * 24 + 1e-4));
+    return since;
+  }
+
   developFrame(srcCanvas, w, h, kind, T, fps, params, outCtx, outW, outH, fit = false) {
     drawTitles(srcCanvas.getContext('2d'), w, h, params.titles, T, kind, params.crop);
     const src = this.engine.upload({ kind, width: w, height: h, source: srcCanvas });
     const frameNo = Math.round(T * fps);
+    const filmFrame = Math.round(T * 24);
+    const sinceCut = this.sinceCut(T);
     this.engine.seed = this.baseSeed + frameNo * 7919;
-    const look = frameLook(params, T, frameNo, this.baseSeed, h, this.duration);
+    const look = frameLook(params, T, filmFrame, this.baseSeed, h, this.duration, sinceCut);
     const out = this.engine.render(src, look.p, h, { weave: look.weave });
     this.engine.release(src);
     if (fit) {
@@ -345,7 +354,9 @@ export class Project {
       outW = out.width; outH = out.height;
     }
     outCtx.drawImage(out, 0, 0, outW, outH);
-    drawFilmDirt(outCtx, outW, outH, Math.round(T * 24), this.baseSeed, params.dirt || 0);
+    const k = outH / h;
+    drawFilmDirt(outCtx, outW, outH, filmFrame, this.baseSeed, params.dirt || 0,
+      { dx: look.weave[0] * k, dy: look.weave[1] * k, sinceCut });
     if (params.frame === 'gate') drawGate(outCtx, 0, 0, outW, outH);
   }
 
@@ -390,8 +401,9 @@ export class Project {
     // Frame size: the first clip's shape at source resolution (H.264 tops out at 3840).
     const c0 = params.crop || { w: 1, h: 1 };
     const first = this.clips[0];
-    const [inW, inH] = evenSize(first.width, first.height, Math.min(3840 / Math.max(c0.w ?? 1, c0.h ?? 1), Math.max(first.width, first.height)));
-    const [outW, outH] = evenSize(Math.round(inW * (c0.w ?? 1)), Math.round(inH * (c0.h ?? 1)), 3840);
+    const cap = Math.min(3840, ui.maxLong || 3840);
+    const [inW, inH] = evenSize(first.width, first.height, Math.min(cap / Math.max(c0.w ?? 1, c0.h ?? 1), Math.max(first.width, first.height)));
+    const [outW, outH] = evenSize(Math.round(inW * (c0.w ?? 1)), Math.round(inH * (c0.h ?? 1)), cap);
 
     // Read every video clip once: samples, decoder config, frame rate.
     say('Reading the clips…');
@@ -472,7 +484,7 @@ export class Project {
       : new ArrayBufferTarget();
     const muxer = new Muxer({
       target,
-      video: { codec: 'avc', width: outW, height: outH, frameRate: outFps },
+      video: { codec: 'avc', width: outW, height: outH, frameRate: Math.round(outFps) },
       audio: audio ? { codec: audio.muxCodec, sampleRate: audio.cfg.sampleRate, numberOfChannels: audio.cfg.numberOfChannels } : undefined,
       fastStart: uploader ? false : 'in-memory',
       firstTimestampBehavior: 'offset',

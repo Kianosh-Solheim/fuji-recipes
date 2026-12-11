@@ -533,12 +533,14 @@ export function composeInto(canvas, image, type, opts) {
 //    Base-side scratches scatter light and print dark; emulsion scratches cut
 //    through the dye layers and show bright or cyan-green.
 //  - Rarely, a soft chemical stain for two or three frames.
-export function drawFilmDirt(ctx, w, h, frameNo, seed, amount) {
+export function drawFilmDirt(ctx, w, h, frameNo, seed, amount, { dx = 0, dy = 0, sinceCut = Infinity } = {}) {
   if (!(amount > 0)) return;
   const frame = rng(((seed * 2654435761) ^ Math.imul(frameNo + 1, 2246822519)) >>> 0);
   const short = Math.min(w, h);
   const soft = Math.max(0.35, short * 0.0006);
   ctx.save();
+  // Marks on the film move with it as it weaves; a hair in the gate does not.
+  ctx.translate(dx, dy);
   ctx.filter = `blur(${soft.toFixed(2)}px)`;
 
   // How dirty this stretch of the reel is (changes every two seconds or so).
@@ -589,6 +591,8 @@ export function drawFilmDirt(ctx, w, h, frameNo, seed, amount) {
     let ang = [Math.PI / 2, Math.PI, -Math.PI / 2, 0][side] + (hb() - 0.5) * 0.9;
     const curl = (hb() - 0.5) * 0.5;
     const quiver = (frame() - 0.5) * 0.04;
+    ctx.save();
+    ctx.translate(-dx, -dy);
     ctx.filter = `blur(${(soft * 0.6).toFixed(2)}px)`;
     ctx.strokeStyle = 'rgba(5,4,3,0.85)';
     ctx.lineWidth = Math.max(0.8, short * 0.0011);
@@ -602,6 +606,7 @@ export function drawFilmDirt(ctx, w, h, frameNo, seed, amount) {
       ctx.lineTo(px, py);
     }
     ctx.stroke();
+    ctx.restore();
   }
 
   // Scratches: decided per second of film, wandering a little frame to frame.
@@ -634,11 +639,26 @@ export function drawFilmDirt(ctx, w, h, frameNo, seed, amount) {
     ctx.stroke();
   }
 
-  // Chemical stain: rare, soft, warm or cyan, for a couple of frames.
+  // At a cut, where the negative was spliced: the cement splice shows as a
+  // bright bar at the frame line for one frame, and the frames either side
+  // often carry stains from handling.
+  ctx.filter = `blur(${(soft * 1.5).toFixed(2)}px)`;
+  if (sinceCut <= 1) {
+    const cs = rng(((seed * 1013) ^ Math.imul(frameNo - sinceCut + 17, 2654435761)) >>> 0);
+    if (sinceCut === 0 && cs() < 0.5 + amount * 0.4) {
+      const top = cs() < 0.5;
+      const bh = h * (0.01 + cs() * 0.012);
+      ctx.fillStyle = `rgba(250,246,232,${(0.35 + cs() * 0.3).toFixed(2)})`;
+      ctx.fillRect(-dx, top ? -dy : h - bh - dy, w, bh);
+    }
+  }
+
+  // Chemical stain: rare, soft, warm or cyan, for a couple of frames; much
+  // likelier on the frames next to a cut.
   ctx.filter = 'none';
   const stainBlock = Math.floor(frameNo / 3);
   const ss = rng(((seed * 9301) ^ Math.imul(stainBlock + 3, 2654435761)) >>> 0);
-  if (ss() < amount * 0.02) {
+  if (ss() < amount * (sinceCut <= 2 ? 0.45 : 0.02)) {
     const cx = ss() * w, cy = ss() * h, rad = short * (0.05 + ss() * 0.15);
     const warm = ss() < 0.6;
     const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
@@ -654,16 +674,53 @@ export function drawFilmDirt(ctx, w, h, frameNo, seed, amount) {
 
 // Gate weave and flicker for time t (seconds) and frame number.
 // Returns { weave: [dx, dy, angle, zoom] in source pixels for a frame `h` tall, ev }.
-export function motionAt(t, frameNo, seed, weaveAmt, flickerAmt, h) {
+// Smooth random motion: hashed values at whole steps, joined with a smooth
+// curve. Unlike sine waves it never repeats and never looks like a loop.
+function hash01(seed, i) {
+  let x = Math.imul((seed ^ Math.imul(i, 0x27d4eb2d)) >>> 0, 0x165667b1) >>> 0;
+  x ^= x >>> 15; x = Math.imul(x, 0x85ebca6b) >>> 0; x ^= x >>> 13; x = Math.imul(x, 0xc2b2ae35) >>> 0; x ^= x >>> 16;
+  return (x >>> 0) / 4294967296;
+}
+function smoothNoise(seed, x) {
+  const i = Math.floor(x), f = x - i;
+  const v = (k) => hash01(seed, i + k) * 2 - 1;
+  // Catmull-Rom through four points: smooth, no flat spots at the steps.
+  const p0 = v(-1), p1 = v(0), p2 = v(1), p3 = v(2);
+  return 0.5 * ((2 * p1) + (-p0 + p2) * f + (2 * p0 - 5 * p1 + 4 * p2 - p3) * f * f + (-p0 + 3 * p1 - 3 * p2 + p3) * f * f * f);
+}
+
+// Gate weave and flicker for frame `frameNo` (time t). Weave copies how real
+// film moves, as layers that each have their own speed and size:
+//  - the camera's own registration: a slow wander (about 0.3 Hz)
+//  - the contact printer: a little faster and smaller (about 0.9 Hz)
+//  - the projector: faster still (about 2 Hz)
+//  - the sprocket: a repeating pattern every 4 frames (a 16-tooth sprocket
+//    turns once per four 4-perf frames), mostly vertical
+//  - the claw: a tiny random settle on every frame, larger vertically
+//  - now and then a jolt, as at a splice or a sticky frame, that dies away
+//    over a few frames; always at a cut between clips (sinceCut = 0, 1, 2 …)
+// Sideways and vertical motion differ; the whole thing is about two pixels at
+// 1080p at full strength and moves in fractions of a pixel.
+export function motionAt(t, frameNo, seed, weaveAmt, flickerAmt, h, sinceCut = Infinity) {
   const j = rng(((seed * 69069) ^ Math.imul(frameNo + 11, 2246822519)) >>> 0);
-  const ph = (k) => ((Math.sin(seed * 0.001 + k * 12.9898) * 43758.5453) % 1) * Math.PI * 2;
-  const A = weaveAmt * 0.0022 * h;
-  // Slow wander plus a little frame-to-frame jitter from the pull-down claw.
-  const dx = A * (0.55 * Math.sin(2 * Math.PI * 0.83 * t + ph(1)) + 0.25 * Math.sin(2 * Math.PI * 2.7 * t + ph(2)) + 0.35 * (j() - 0.5));
-  const dy = A * 1.3 * (0.5 * Math.sin(2 * Math.PI * 1.13 * t + ph(3)) + 0.3 * Math.sin(2 * Math.PI * 3.1 * t + ph(4)) + 0.45 * (j() - 0.5));
-  const angle = weaveAmt * 0.0005 * Math.sin(2 * Math.PI * 0.6 * t + ph(5));
-  const zoom = 1 - weaveAmt * 0.01;          // hide the moving edges
-  const ev = flickerAmt * (0.05 * Math.sin(2 * Math.PI * 1.9 * t + ph(6)) + 0.04 * Math.sin(2 * Math.PI * 7.3 * t + ph(7)) + 0.05 * (j() - 0.5));
+  const ft = frameNo / 24;                     // film time, so preview and export agree
+  const A = weaveAmt * 0.0019 * h;
+  const n = (k, hz) => smoothNoise((seed * 31 + k * 7919) >>> 0, ft * hz);
+  const sprocket = [0, 0.6, -0.2, -0.5].map((v, i) => v + (hash01(seed, 900 + i) - 0.5) * 0.5)[frameNo & 3];
+  let dx = A * (0.38 * n(1, 0.31) + 0.2 * n(2, 0.9) + 0.12 * n(3, 2.1) + 0.06 * sprocket + 0.07 * (j() - 0.5));
+  let dy = A * (0.45 * n(4, 0.27) + 0.25 * n(5, 0.85) + 0.16 * n(6, 1.9) + 0.18 * sprocket + 0.12 * (j() - 0.5));
+  // Jolts: one every 10–25 seconds, and at every cut.
+  const block = Math.floor(frameNo / 360);
+  const joltAt = block * 360 + Math.floor(hash01(seed, 500 + block) * 300);
+  const since = Math.min(sinceCut, frameNo >= joltAt && hash01(seed, 700 + block) < 0.6 ? frameNo - joltAt : Infinity);
+  if (since < 8) {
+    const k = Math.exp(-since * 0.7) * (since === 0 ? 1 : Math.cos(since * 1.9));
+    dy += A * 1.1 * k * (hash01(seed, 800 + frameNo - since) < 0.5 ? -1 : 1);
+    dx += A * 0.25 * k;
+  }
+  const angle = weaveAmt * 0.00035 * n(7, 0.22);
+  const zoom = 1 - weaveAmt * 0.008;          // hide the moving edges
+  const ev = flickerAmt * (0.05 * n(8, 1.7) + 0.035 * n(9, 6.5) + 0.05 * (j() - 0.5));
   return { weave: [dx, dy, angle, zoom], ev };
 }
 

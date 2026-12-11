@@ -16,6 +16,7 @@ export const INFO = {
   datestamp: ['Date stamp', 'The orange date that compact cameras of the 80s and 90s exposed onto the film with small LEDs. Strong over dark areas, faint over bright ones.'],
   stampStyle: ['Stamp style', 'How the date back drew its digits. LED: segmented orange digits, the classic 80s-90s look. Slim LCD: thinner, upright segments of later cameras. Dot matrix: digits made of dots. Typewriter: a printed-looking imprint.'],
   fx: ['Film effects', 'Optional effects, all off until you switch them on.'],
+  aged: ['Aged negative', 'Film left for decades changes: the base yellows and the dyes fade at different speeds. Blacks turn warm and a little lifted, whites lose blue, and contrast and colour sink. The Holdovers team aged test film the same way to match it.'],
   falloff: ['Edge falloff', 'A projector lamp lights the centre of the frame more than the edges, and projection lenses are softer at the edges. The edges get a little darker, warmer and softer.'],
   fringe: ['Colour fringing', 'Film records colour in separate layers, and printing and scanning never line them up perfectly. Red and blue sit a fraction of a pixel apart, most visible on high-contrast edges.'],
   opticalSound: ['Optical sound', 'Release prints carried sound as an optical track: a narrower frequency range (roughly 100 Hz to 8 kHz), mono, with a faint hiss and the odd crackle.'],

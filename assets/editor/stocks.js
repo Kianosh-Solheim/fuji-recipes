@@ -352,7 +352,7 @@ export function defaultParams(stockId = 'portra400') {
     dateStamp: false, variation: 0, era: null,
     weave: 0, flicker: 0, dirt: 0, profile: 'auto',
     stampStyle: 'led', stampFormat: 'ymd', stampColour: 'orange',
-    falloff: 0, fringe: 0, opticalSound: 0, cadence24: false, rollFlash: false, format: 'none',
+    falloff: 0, fringe: 0, aged: 0, opticalSound: 0, cadence24: false, rollFlash: false, format: 'none',
     titles: [],
     crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, aspect: 'free',
     touched: [],
@@ -420,13 +420,16 @@ export const BW_FILTERS = {
 // Resolves stock + user params into the numbers the shader needs.
 export function resolve(params) {
   const s = STOCK_BY_ID[params.stock] || STOCK_BY_ID.neutral;
-  const sat = s.sat * (1 + params.saturation);
-  const cMul = Math.pow(2, params.contrast * 0.6);
+  const sat = s.sat * (1 + params.saturation) * (1 - 0.18 * Math.min(1, params.aged || 0));
+  const cMul = Math.pow(2, params.contrast * 0.6) * (1 - 0.1 * Math.min(1, params.aged || 0));
   const kLo = s.k[0] * cMul * (1 + 0.1 * params.shadows);
   const kHi = s.k[1] * cMul * (1 + 0.1 * params.highlights);
   const fade = params.fade;
-  const lift = s.lift.map((v) => v + fade * 0.11);
-  const white = s.white.map((v) => v - fade * 0.035);
+  // Aged negative: decades in a can yellow the base and fade the dyes, so blacks
+  // turn warm and lifted, whites lose blue, contrast and colour sink a little.
+  const aged = Math.min(1, Math.max(0, params.aged || 0));
+  const lift = s.lift.map((v, i) => v + fade * 0.11 + aged * [0.03, 0.024, 0.006][i]);
+  const white = s.white.map((v, i) => v - fade * 0.035 - aged * [0, 0.02, 0.085][i]);
   let bw = null;
   if (s.bw) {
     const f = BW_FILTERS[params.bwFilter] || BW_FILTERS.none;

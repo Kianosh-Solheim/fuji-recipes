@@ -609,6 +609,7 @@ function applySuggestion(eraId, { quiet = false } = {}) {
 }
 // Effects as switches, all off by default. 'amount' switches get a strength slider once on.
 const MOTION = [
+  { key: 'aged', group: 'fx', label: 'Aged negative', hint: 'yellowed base and faded dyes, as after decades in a can', on: 0.5 },
   { key: 'falloff', group: 'fx', label: 'Edge falloff', hint: 'softer, darker edges, like a projected print', on: 0.5 },
   { key: 'fringe', group: 'fx', label: 'Colour fringing', hint: 'red and blue slightly out of register at edges', on: 0.5 },
   { key: 'weave', group: 'video', label: 'Gate weave', hint: 'the frame drifting slightly in the gate', on: 0.5 },
@@ -1243,6 +1244,9 @@ function openExportDialog(items = null) {
   const raw = items ? items.some((e) => kindOf(e.name) === 'raw') : state.photo?.kind === 'raw';
   $('exTitle').textContent = items ? `Export ${items.length} photo${items.length === 1 ? '' : 's'}` : state.video ? 'Export video' : 'Export';
   $('exDevRow').hidden = !raw;
+  $('exQRow').hidden = !!state.video && !items;
+  // Films default to full size (up to 4K); photos to 2048 px.
+  if (state.video && !items && $('exSize').value === '2048') $('exSize').value = '0';
   $('exDev').value = store('filmlab:dev') || 'best';
   $('exStatus').textContent = raw
     ? 'Full resolution develops the RAW again at full size, which can take a few minutes on a phone.'
@@ -1477,6 +1481,7 @@ async function doExport(dest) {
     if (state.video) {
       const msg = await state.video.export(state.params, dest, {
         dialog: dlg, bar: $('exBar'), status: $('exStatus'), time: $('exTime'), host: !!state.host, fmtTime,
+        maxLong: parseInt($('exSize').value, 10) || 3840,
       }, `${state.video.item.name.replace(/\.[^.]+$/, '')}_film.mp4`);
       finishMessage(true, msg, state.video.item.name, t0);
     } else if (batchItems) {
@@ -1587,7 +1592,7 @@ function suggestForVideo(project, eraId) {
   cv.getContext('2d').drawImage(c.kind === 'video' ? c.el : c.img, 0, 0, w, h);
   // A new look keeps the frame, titles and every effect switch the user set.
   const keep = pick(state.params, ['crop', 'angle', 'aspect', 'variation', 'titles', 'profile', 'format',
-    'weave', 'flicker', 'dirt', 'opticalSound', 'cadence24', 'rollFlash', 'falloff', 'fringe']);
+    'weave', 'flicker', 'dirt', 'opticalSound', 'cadence24', 'rollFlash', 'falloff', 'fringe', 'aged']);
   const res = suggest({ kind: 'srgb8', width: w, height: h, source: cv }, eraId, { keep, seed: engine.seed, video: true });
   // Log footage is read in its decoded form by the engine, so leave exposure alone.
   if (c.detected) res.params.exposure = 0;
