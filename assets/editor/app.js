@@ -484,18 +484,16 @@ async function openDir(dir) {
       b.className = 'lib-item' + (e.type === 'dir' ? ' dir' : '');
       b.dataset.path = e.path;
       if (e.type === 'dir') {
-        b.innerHTML = `${ICON_DIR}<span>${escapeHtml(e.name)}</span>`;
+        b.innerHTML = `<span class="inner">${ICON_DIR}<span>${escapeHtml(e.name)}</span></span>`;
         b.addEventListener('click', () => openDir(e.path));
       } else {
         const ext = e.name.split('.').pop().toUpperCase();
-        b.innerHTML = `<img loading="lazy" alt="" src="api/thumb?path=${encodeURIComponent(e.path)}&m=${e.mtime}"><span class="badge">${escapeHtml(ext)}</span>`;
+        const raw = kindOf(e.name) === 'raw';
+        b.innerHTML = `<img loading="lazy" alt="" src="api/thumb?path=${encodeURIComponent(e.path)}&m=${e.mtime}">`
+          + `<span class="badge${raw ? ' raw' : ''}">${escapeHtml(ext)}</span>`
+          + `<span class="name">${escapeHtml(e.name.replace(/\.[^.]+$/, ''))}</span>`;
         b.title = e.name;
-        b.querySelector('img').addEventListener('error', (ev) => {
-          ev.target.remove();
-          b.querySelector('.badge').style.bottom = 'auto';
-          b.querySelector('.badge').style.top = '5px';
-          b.insertAdjacentHTML('beforeend', `<span class="name">${escapeHtml(e.name)}</span>`);
-        });
+        b.querySelector('img').addEventListener('error', (ev) => ev.target.remove());
         b.addEventListener('click', () => openPhoto({ name: e.name, path: e.path }));
         if (state.photo?.path === e.path) b.classList.add('current');
       }
