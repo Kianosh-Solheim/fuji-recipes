@@ -248,6 +248,7 @@ const SLIDERS = {
     { key: 'grainColour', label: 'Colour grain', min: 0, max: 1, step: 0.01, fmt: pct0 },
     { key: 'grainRough', label: 'Roughness', min: -0.5, max: 0.5, step: 0.01, fmt: pct },
     { key: 'shadowGrain', label: 'Shadow grain', min: 0, max: 2, step: 0.01, fmt: pct0 },
+    { key: 'mud', label: 'Thin shadows', min: 0, max: 1, step: 0.01, fmt: pct0 },
   ],
   glow: [
     { key: 'halation', label: 'Halation', min: 0, max: 1.5, step: 0.01, fmt: pct0 },
@@ -577,7 +578,7 @@ function applySuggestion(eraId, { quiet = false } = {}) {
     : 0;
   const keep = pick(state.params, ['crop', 'angle', 'aspect', 'variation']);
   const res = suggest(ph.small, eraId, {
-    baseline: ph.kind === 'raw' ? engine.baseline : 0, baseExposure, keep,
+    baseline: ph.kind === 'raw' ? engine.baseline : 0, baseExposure, keep, seed: engine.seed,
   });
   state.params = res.params;
   $('suggestReason').textContent = res.reason;

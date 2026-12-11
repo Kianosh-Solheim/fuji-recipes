@@ -326,7 +326,7 @@ export function defaultParams(stockId = 'portra400') {
     contrast: 0, highlights: 0, shadows: 0, saturation: 0, fade: 0,
     ...stockDefaults(stockId),
     grainSize: 1, grainRough: 0, glowThreshold: 0,
-    sharpen: 0, clarity: 0, soften: 0, shadowGrain: 1,
+    sharpen: 0, clarity: 0, soften: 0, shadowGrain: 1, mud: 0.5,
     vignette: 0, dust: 0, frame: 'none', bwFilter: 'none',
     leak: 0, leakPos: 0.12, leakSize: 0.5, leakColour: 'amber',
     dateStamp: false, variation: 0, era: null,
@@ -439,6 +439,8 @@ export function resolve(params) {
     sharpen: params.sharpen || 0,
     soften: params.soften || 0,
     shadowGrain: params.shadowGrain ?? 1,
+    // Thin-negative floor in stops below mid grey. Slides keep deep, clean blacks.
+    floorEv: (s.family === 'Slide' ? -7.5 : -6.5) + 2.8 * (params.mud ?? 0.5),
     clarity: params.clarity || 0,
     leak: {
       amount: params.leak || 0,

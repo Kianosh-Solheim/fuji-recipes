@@ -127,6 +127,14 @@ uniform float uHalThresh;     // halation threshold in this source's light scale
 uniform float uSharpen, uClarity;
 uniform float uSoften;        // lens + scan softness, 0..1
 uniform float uShadowGrain;   // extra grain and mottling in underexposed areas
+uniform float uFloorEv;       // thin-negative floor: below this exposure, tones merge into flat base fog
+
+// A negative records nothing below a certain exposure: those tones merge into
+// the film's base + fog, a flat lifted dark rather than hidden detail.
+// Smooth maximum of e and the floor, in stops.
+float toeFloor(float e) {
+  return uFloorEv + log2(1.0 + exp2((e - uFloorEv) * 1.6)) / 1.6;
+}
 uniform float uVignette, uAspect;
 uniform float uLeak;
 uniform vec2 uLeakA, uLeakB;  // leak centres in output uv
@@ -205,7 +213,8 @@ void main() {
   // Softness: consumer lenses and lab scans don't resolve the finest detail.
   // The radius is set in full-resolution pixels, so preview and export agree.
   if (uSoften > 0.0) {
-    float rs = (0.5 + uSoften * 1.6) * uRefH / 3000.0 / uFootprint;
+    // A consumer lens and lab scan resolve roughly 1/1500 of the frame height.
+    float rs = (0.4 + uSoften * 1.6) * uRefH / 1600.0 / uFootprint;
     if (rs > 0.25) {
       vec3 acc = raw * 0.2;
       for (int i = 0; i < 8; i++) {
@@ -269,13 +278,17 @@ void main() {
   vec3 y;
   if (uBW) {
     float m = dot(max(lin, 0.0), uBWWeights);
-    float e = log2(max(m, 1e-6) / 0.18);
+    float e = toeFloor(log2(max(m, 1e-6) / 0.18));
     y = vec3(curve(e, uK.x, uK.y, uPivot));
   } else {
     lin = max(uMix * lin, 0.0);
     float l = dot(lin, vec3(0.2126, 0.7152, 0.0722));
     lin = max(mix(vec3(l), lin, uSat), 0.0);
     vec3 e = log2(max(lin, vec3(1e-6)) / 0.18);
+    // All channels share one floor, so deep shadows go to a flat, slightly coloured grey.
+    float eL = log2(max(dot(lin, vec3(0.2126, 0.7152, 0.0722)), 1e-6) / 0.18);
+    float lifted = toeFloor(eL) - eL;
+    e += lifted;
     y.r = curve(e.r, uK.x * uChanK.r, uK.y * uChanK.r, uPivot + uChanPivot.r);
     y.g = curve(e.g, uK.x * uChanK.g, uK.y * uChanK.g, uPivot + uChanPivot.g);
     y.b = curve(e.b, uK.x * uChanK.b, uK.y * uChanK.b, uPivot + uChanPivot.b);
@@ -305,11 +318,11 @@ void main() {
     float lift = mix(0.6 + 0.4 * smoothstep(0.0, 0.12, ly2), 1.0, uGrainShadows);
     // Underexposed areas (thin negative) are grainier and mottled with colour.
     float under = smoothstep(-1.0, -4.5, eScene) * uShadowGrain;
-    float boost = 1.0 + 1.4 * under;
+    float boost = 1.0 + 2.2 * under;
     vec3 mot = vec3(vnoise(p / (cell * 14.0), uSeed + 41u), vnoise(p / (cell * 14.0) + 5.3, uSeed + 43u), vnoise(p / (cell * 14.0) + 9.1, uSeed + 47u));
     mot -= (mot.r + mot.g + mot.b) / 3.0;
     y += g * uGrainAmt * 0.05 * fadeHigh * lift * boost * atten;
-    y += mot * under * uGrainAmt * 0.03 * min(1.0, cell * 14.0 / uFootprint);
+    y += mot * under * uGrainAmt * 0.05 * min(1.0, cell * 14.0 / uFootprint);
   }
 
   // Tiny dither against banding in smooth skies.
@@ -598,6 +611,7 @@ export class FilmEngine {
     gl.uniform1f(u.uSharpen, r.sharpen);
     gl.uniform1f(u.uSoften, r.soften);
     gl.uniform1f(u.uShadowGrain, r.shadowGrain);
+    gl.uniform1f(u.uFloorEv, r.floorEv);
     gl.uniform1f(u.uClarity, glow.off ? 0 : r.clarity);
     gl.uniform1f(u.uVignette, r.vignette);
     gl.uniform1f(u.uAspect, opts.outW / opts.outH);
