@@ -16,11 +16,13 @@ const recipeDir = path.join(here, '..', 'assets', 'recipes');
 const root = path.resolve(process.argv[2] || '.');
 const port = parseInt(process.argv[3] || '8765', 10);
 const dataDir = path.join(root, '.filmlab-dev');
+const uploads = {};
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json',
-  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.woff2': 'font/woff2',
+  '.mp4': 'video/mp4', '.mov': 'video/quicktime',
 };
 const PHOTO = /\.(raf|dng|cr2|cr3|nef|nrw|arw|orf|rw2|pef|srw|heic|heif|hif|jpe?g|png|webp|tiff?|mov|mp4|m4v)$/i;
 
@@ -73,10 +75,54 @@ http.createServer(async (req, res) => {
       entries.sort((a, b) => (a.type === b.type ? (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
       return send(200, { dir: rel, rootName: path.basename(root), entries });
     }
-    if (p === '/api/file' || p === '/api/thumb') {
+    if (p === '/api/thumb' && req.method === 'PUT') {
+      await fs.mkdir(path.join(dataDir, 'thumbs'), { recursive: true });
+      const key = Buffer.from(url.searchParams.get('path')).toString('base64url');
+      await fs.writeFile(path.join(dataDir, 'thumbs', key + '.png'), await body(req));
+      return send(200, { ok: true });
+    }
+    if (p === '/api/thumb') {
       const f = safe(url.searchParams.get('path'));
-      if (p === '/api/thumb' && !/\.(jpe?g|png|webp)$/i.test(f)) return send(404, 'no thumb', 'text/plain');
+      const key = Buffer.from(url.searchParams.get('path')).toString('base64url');
+      try { return send(200, await fs.readFile(path.join(dataDir, 'thumbs', key + '.png')), 'image/png'); } catch {}
+      if (!/\.(jpe?g|png|webp)$/i.test(f)) return send(404, 'no thumb', 'text/plain');
       return send(200, await fs.readFile(f), TYPES[path.extname(f).toLowerCase()] || 'application/octet-stream');
+    }
+    if (p === '/api/file') {
+      const f = safe(url.searchParams.get('path'));
+      const data = await fs.readFile(f);
+      const type = TYPES[path.extname(f).toLowerCase()] || 'application/octet-stream';
+      const m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
+      if (m) {
+        const start = m[1] ? +m[1] : Math.max(0, data.length - +m[2]);
+        const end = m[1] && m[2] ? Math.min(+m[2], data.length - 1) : data.length - 1;
+        res.writeHead(206, { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${data.length}`, 'Content-Length': end - start + 1 });
+        return res.end(data.subarray(start, end + 1));
+      }
+      res.writeHead(200, { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': data.length });
+      return res.end(data);
+    }
+    if (p === '/api/upload/start' && req.method === 'POST') {
+      const id = Math.random().toString(36).slice(2);
+      uploads[id] = path.join(dataDir, 'upload-' + id);
+      await fs.mkdir(dataDir, { recursive: true });
+      await fs.writeFile(uploads[id], Buffer.alloc(0));
+      return send(200, { id });
+    }
+    if (p === '/api/upload' && req.method === 'PUT') {
+      const file = uploads[url.searchParams.get('id')];
+      const fh = await fs.open(file, 'r+');
+      await fh.write(await body(req), 0, undefined, +url.searchParams.get('pos'));
+      await fh.close();
+      return send(200, { ok: true });
+    }
+    if (p === '/api/upload/finish' && req.method === 'POST') {
+      const id = url.searchParams.get('id');
+      const outDir = path.join(root, 'Film Lab');
+      await fs.mkdir(outDir, { recursive: true });
+      await fs.rename(uploads[id], path.join(outDir, path.basename(url.searchParams.get('name'))));
+      delete uploads[id];
+      return send(200, { savedTo: outDir });
     }
     if (p === '/api/edit') {
       await fs.mkdir(path.join(dataDir, 'edits'), { recursive: true });

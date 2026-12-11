@@ -352,6 +352,8 @@ export function defaultParams(stockId = 'portra400') {
     dateStamp: false, variation: 0, era: null,
     weave: 0, flicker: 0, dirt: 0, profile: 'auto',
     stampStyle: 'led', stampFormat: 'ymd', stampColour: 'orange',
+    falloff: 0, fringe: 0, opticalSound: 0, cadence24: false, rollFlash: false, format: 'none',
+    titles: [],
     crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, aspect: 'free',
     touched: [],
   };
@@ -460,6 +462,8 @@ export function resolve(params) {
     vignette: params.vignette,
     sharpen: params.sharpen || 0,
     soften: params.soften || 0,
+    falloff: params.falloff || 0,
+    fringe: params.fringe || 0,
     shadowGrain: params.shadowGrain ?? 1,
     // Thin-negative floor in stops below mid grey. Slides keep deep, clean blacks.
     floorEv: (s.family === 'Slide' ? -7.5 : -6.5) + 2.8 * (params.mud ?? 0.5),

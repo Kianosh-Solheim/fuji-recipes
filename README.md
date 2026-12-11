@@ -66,6 +66,9 @@ The **Film Lab** tab develops photos to look like film. It opens Fujifilm RAF an
 - **Undo/redo**, saved looks, and edits remembered per photo. Original files are never changed.
 - **Batch:** select photos in the library, paste the current look onto them, and export them all.
 - **Video:** opens MOV/MP4 clips, previews the look with moving grain, and exports H.264 MP4 with the sound. Needs a device that can decode the clip (X100VI H.265 4:2:2 10-bit clips may need a computer).
+- **Timeline:** join several clips and photos into one film. Drag clips to reorder, drag their edges to trim, split at the playhead, and put titles (seven open-licence fonts) on their own track. The film exports as one MP4 with all the sound mixed; on the phone it is written in pieces, so long films don't fill memory.
+- **Film effects for video (all off by default):** gate weave, flicker, dirt and scratches, optical sound, 24 fps with 180° shutter blur, roll-end flash, edge falloff, colour fringing, 35mm/16mm/Super 8 formats and cinema frame shapes. F-Log and F-Log2 clips are decoded before the look.
+- **LUT export:** the colour of a look as a 33-point .cube for Rec.709, F-Log or F-Log2 footage.
 - **Export** at full resolution or smaller, with progress and time left (and a notification on Android). A *Fast* RAW development option is about three times quicker for RAF files. On Android exports go to the gallery album *Film Lab*; on Linux to `~/Pictures/Film Lab` (changeable).
 
 ### How it runs

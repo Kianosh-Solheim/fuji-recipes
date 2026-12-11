@@ -1,5 +1,6 @@
 // Short explanations behind the ⓘ buttons. Keys are slider keys or section names.
 export const INFO = {
+  lut: ['Look as a LUT', 'Saves the colour of this look as a .cube file for Resolve, Premiere, Final Cut or LumaFusion. Pick the footage it will be used on, so log clips are decoded first. Grain, halation, softness and other effects that depend on the picture itself cannot go in a LUT; add them in your editor.'],
   // Sections
   era: ['Camera era', 'Picks a film stock and finishing typical of the time: lens softness, vignette, print or scan border, date stamp, fading and colour cast. Changing the era suggests a new look for this photo.'],
   suggest: ['Suggest a look', 'Reads this photo (brightness, contrast, colour of the light, saturation, point lights) and picks a stock and settings for the chosen era. Undo takes it back.'],
@@ -14,6 +15,14 @@ export const INFO = {
   shuffle: ['Shuffle', 'Every photo gets its own dust, carrier edge and stamp placement. Shuffle gives this photo a new random version.'],
   datestamp: ['Date stamp', 'The orange date that compact cameras of the 80s and 90s exposed onto the film with small LEDs. Strong over dark areas, faint over bright ones.'],
   stampStyle: ['Stamp style', 'How the date back drew its digits. LED: segmented orange digits, the classic 80s-90s look. Slim LCD: thinner, upright segments of later cameras. Dot matrix: digits made of dots. Typewriter: a printed-looking imprint.'],
+  fx: ['Film effects', 'Optional effects, all off until you switch them on.'],
+  falloff: ['Edge falloff', 'A projector lamp lights the centre of the frame more than the edges, and projection lenses are softer at the edges. The edges get a little darker, warmer and softer.'],
+  fringe: ['Colour fringing', 'Film records colour in separate layers, and printing and scanning never line them up perfectly. Red and blue sit a fraction of a pixel apart, most visible on high-contrast edges.'],
+  opticalSound: ['Optical sound', 'Release prints carried sound as an optical track: a narrower frequency range (roughly 100 Hz to 8 kHz), mono, with a faint hiss and the odd crackle.'],
+  cadence24: ['24 fps and motion blur', 'Film runs at 24 frames per second with a shutter open for half of each frame (180 degrees). Higher frame rates are blended into 24 fps frames with matching motion blur. Applies on export.'],
+  rollFlash: ['Roll flash', 'The first and last frames of a film roll are often fogged by light when the camera is loaded: an orange-white flash that burns in and out. Applies at the start and end of the clip.'],
+  format: ['Film format', 'Sets the look of a gauge: frame shape, grain size, softness, vignette and, for Super 8, the rounded projector gate and stronger weave. 35mm is cleanest; Super 8 is grainiest and softest.'],
+  titles: ['Titles', 'Text drawn onto the picture before the film look, so it gets grain, weave, halation and dirt like titles printed on film. Edit or remove them any time; the original clip is never changed.'],
   video: ['Video', 'Settings that only apply to video clips.'],
   profile: ['Picture profile', 'How the clip was recorded. Standard is normal video. F-Log and F-Log2 are Fujifilm\'s flat log profiles that keep more highlight and shadow detail; they are decoded to scene light before the film look, so they come out with full contrast and colour. Auto guesses from the picture.'],
   weave: ['Gate weave', 'In a film camera or projector each frame sits slightly differently in the gate, so the whole picture drifts a tiny amount from frame to frame. The picture is enlarged a little to hide the moving edges.'],

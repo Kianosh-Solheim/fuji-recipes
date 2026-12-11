@@ -18,8 +18,9 @@ const ERA = {
     stocks: {
       night: 'eastman1970', tungsten: 'eastman1970', contrast: 'eastman1970', flat: 'eastman1970',
       daylight: 'kodachrome64', colourful: 'kodachrome64', mono: 'trix400',
-      video: 'feature70',
     },
+    // Moving pictures: what a feature of the time was shot and printed on.
+    movie: { night: 'feature70', tungsten: 'feature70', contrast: 'feature70', flat: 'feature70', daylight: 'feature70', colourful: 'feature70', mono: 'trix400' },
     finish: { fade: 0.22, vignette: 0.45, soften: 0.75, mud: 0.7, dust: 0.25, frame: 'print', dateStamp: false, clarity: -0.1 },
     grain: 1.15, shift: { temp: 0.1, tint: 0.08 },   // dye fading leaves old prints warm and magenta
     tungstenWarm: 0.3,                               // daylight film under lamps: orange, as it was
@@ -31,6 +32,7 @@ const ERA = {
       night: 'superia400', tungsten: 'gold200', contrast: 'gold200', flat: 'colorplus200',
       daylight: 'gold200', colourful: 'superia400', mono: 'hp5',
     },
+    movie: { night: 'vision500t', tungsten: 'vision500t', contrast: 'print35', flat: 'print35', daylight: 'print35', colourful: 'print35', mono: 'hp5' },
     finish: { fade: 0.06, vignette: 0.32, soften: 0.6, mud: 0.6, dust: 0.15, frame: 'none', dateStamp: true },
     grain: 1.05, shift: { temp: 0.04, tint: 0 },
     tungstenWarm: 0.25,
@@ -42,6 +44,7 @@ const ERA = {
       night: 'disposable', tungsten: 'disposable', contrast: 'superia400', flat: 'superia400',
       daylight: 'disposable', colourful: 'superia400', mono: 'trix400',
     },
+    movie: { night: 'vision500t', tungsten: 'vision500t', contrast: 'print35', flat: 'bleach', daylight: 'print35', colourful: 'print35', mono: 'trix400' },
     finish: { fade: 0.03, vignette: 0.38, soften: 0.5, mud: 0.65, dust: 0.1, frame: 'none', dateStamp: false, sharpen: 0.25 },
     grain: 1.0, shift: { temp: -0.03, tint: -0.03 },  // minilab scans ran a little cool and green
     tungstenWarm: 0.2,
@@ -53,6 +56,7 @@ const ERA = {
       night: 'cinestill800t', tungsten: 'vision500t', contrast: 'portra400', flat: 'ektar100',
       daylight: 'portra400', colourful: 'ektar100', mono: 'hp5',
     },
+    movie: { night: 'cinestill800t', tungsten: 'vision500t', contrast: 'vision500t', flat: 'vision500t', daylight: 'vision500t', colourful: 'vision500t', mono: 'hp5' },
     finish: { fade: 0, vignette: 0.12, soften: 0.4, mud: 0.5, dust: 0.12, frame: 'scan', dateStamp: false },
     grain: 1.0, shift: { temp: 0, tint: 0 },
     tungstenWarm: 0.05,
@@ -142,16 +146,19 @@ function classify(s) {
 
 // Returns { params, reason } for an era. `keep` holds per-photo settings to carry over
 // (crop, angle, aspect, variation), `baseExposure` the RAW auto-exposure if any.
-export function suggest(img, eraId, { baseline = 0, baseExposure = 0, keep = {}, seed = 1 } = {}) {
+export function suggest(img, eraId, { baseline = 0, baseExposure = 0, keep = {}, seed = 1, video = false } = {}) {
   const era = ERA[eraId] || ERA.today;
   const s = analyse(img, baseline);
   const scene = classify(s);
-  const stock = era.stocks[scene];
+  const stock = (video ? era.movie : era.stocks)[scene];
   const st = STOCK_BY_ID[stock];
   const p = { ...defaultParams(stock), ...keep, stock, era: eraId };
   const d = stockDefaults(stock);
 
   Object.assign(p, era.finish);
+  // Film for moving pictures: no print border, stamp or dust specks (dirt is a
+  // separate switch), and a projected print is never as soft as a cheap lens.
+  if (video) Object.assign(p, { frame: 'none', dateStamp: false, dust: 0, soften: Math.min(p.soften ?? 0.4, 0.45) });
   p.grain = +(d.grain * era.grain).toFixed(3);
   p.touched = ['grain'];
 
@@ -186,6 +193,8 @@ export function suggest(img, eraId, { baseline = 0, baseExposure = 0, keep = {},
 
   // The 70s and 90s didn't have a date stamp on every camera; night flash shots in
   // the 90s usually did. Keep what the era says.
-  const reason = `${SCENE_TEXT[scene]} · ${era.name}: ${st.name}, ${era.what}.`;
+  const reason = video
+    ? `${SCENE_TEXT[scene]} · ${era.name} film: ${st.name}.`
+    : `${SCENE_TEXT[scene]} · ${era.name}: ${st.name}, ${era.what}.`;
   return { params: p, reason, scene, stats: s };
 }

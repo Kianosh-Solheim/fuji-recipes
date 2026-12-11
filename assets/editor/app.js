@@ -5,9 +5,12 @@ import {
 } from './stocks.js';
 import { decode, decodeRaw, kindOf, fit, autoExposure } from './decode.js';
 import { FRAMES, frameMargins, drawFrame, composeInto, STAMP_STYLES, STAMP_FORMATS } from './frame.js';
-import { VideoSession, isVideo } from './video.js';
+import { Project, isVideo } from './video.js';
+import { Timeline } from './timeline.js';
+import { makeCube, LUT_INPUTS } from './lut.js';
 import { ERAS, suggest } from './suggest.js';
 import { INFO, infoButton, attachInfo } from './info.js';
+import { FONTS, POSITIONS, newTitle, loadFonts } from './titles.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -19,7 +22,8 @@ const state = {
   dir: '',
   entries: [],          // current library folder
   photo: null,          // { name, path, bytes, kind, decoded, refH, meta, full }
-  video: null,          // VideoSession when a clip is open
+  video: null,          // Project (clips on a timeline) when a video is open
+  timeline: null,
   src: null, thumbSrc: null,
   params: defaultParams(),
   compare: false,       // hold-to-compare
@@ -342,6 +346,7 @@ function syncAll() {
   pressed('#stampColour button', state.params.stampColour || 'orange');
   pressed('#eraList button', currentEra());
   syncVideoControls();
+  syncToggles();
 }
 
 function segButtons(host, items, onPick) {
@@ -429,7 +434,7 @@ document.querySelectorAll('.tabs button').forEach((b) => {
 // ---------------------------------------------------------------- crop & straighten
 const ASPECTS = [
   ['free', 'Free'], ['original', 'Original'], ['3:2', '3:2'], ['4:5', '4:5'],
-  ['1:1', '1:1'], ['16:9', '16:9'], ['65:24', 'XPan 65:24'],
+  ['1:1', '1:1'], ['16:9', '16:9'], ['1.85:1', 'Cinema 1.85'], ['2.39:1', 'Scope 2.39'], ['65:24', 'XPan 65:24'],
 ];
 // Stored as e.g. "3:2" or "2:3" (portrait); the buttons show the landscape name.
 function aspectKey(a) {
@@ -583,6 +588,11 @@ function currentEra() {
   return state.params.era || store('filmlab:era') || 'today';
 }
 function applySuggestion(eraId, { quiet = false } = {}) {
+  if (state.video) {
+    suggestForVideo(state.video, eraId);
+    if (!quiet) { syncAll(); requestRender(); state.timeline?.render(); commit(); }
+    return;
+  }
   const ph = state.photo;
   if (!ph?.small) return;
   // RAW files: start from a gentle auto exposure, so night shots stay dark.
@@ -597,59 +607,156 @@ function applySuggestion(eraId, { quiet = false } = {}) {
   $('suggestReason').textContent = res.reason;
   if (!quiet) { syncAll(); requestRender(); scheduleThumbs(); commit(); }
 }
-// Video effects: each is a switch (off by default) with a strength slider once on.
+// Effects as switches, all off by default. 'amount' switches get a strength slider once on.
 const MOTION = [
-  { key: 'weave', label: 'Gate weave', hint: 'the frame drifting slightly in the gate', on: 0.5 },
-  { key: 'flicker', label: 'Flicker', hint: 'small exposure pulses between frames', on: 0.4 },
-  { key: 'dirt', label: 'Dirt, scratches and stains', hint: 'new marks every frame, as on a projected print', on: 0.4 },
+  { key: 'falloff', group: 'fx', label: 'Edge falloff', hint: 'softer, darker edges, like a projected print', on: 0.5 },
+  { key: 'fringe', group: 'fx', label: 'Colour fringing', hint: 'red and blue slightly out of register at edges', on: 0.5 },
+  { key: 'weave', group: 'video', label: 'Gate weave', hint: 'the frame drifting slightly in the gate', on: 0.5 },
+  { key: 'flicker', group: 'video', label: 'Flicker', hint: 'small exposure pulses between frames', on: 0.4 },
+  { key: 'dirt', group: 'video', label: 'Dirt, scratches and stains', hint: 'new marks every frame, as on a projected print', on: 0.4 },
+  { key: 'opticalSound', group: 'video', label: 'Optical sound', hint: 'narrow, warm sound with a faint hiss', on: 0.5 },
+  { key: 'cadence24', group: 'video', label: '24 fps with film motion blur', hint: 'export at 24 frames per second, blending frames like a 180° shutter', bool: true },
+  { key: 'rollFlash', group: 'video', label: 'Roll start and end flash', hint: 'light burning in at the start and end of the roll', bool: true },
 ];
+const FORMATS = [
+  ['none', 'Off'], ['35mm', '35mm'], ['16mm', '16mm'], ['super8', 'Super 8'],
+];
+// What choosing a film format changes: frame shape, grain, softness, gate.
+const FORMAT_SETTINGS = {
+  none: {},
+  '35mm': { aspect: '1.85:1', grainSize: 1.0, soften: 0.3, vignette: 0.15, frame: 'none' },
+  '16mm': { aspect: '5:3', grainSize: 1.55, soften: 0.55, vignette: 0.3, frame: 'none', weave: 0.45 },
+  super8: { aspect: '4:3', grainSize: 2.1, soften: 0.85, vignette: 0.55, frame: 'gate', weave: 0.75, flicker: 0.4 },
+};
+function applyFormat(id) {
+  const f = FORMAT_SETTINGS[id] || {};
+  state.params.format = id;
+  for (const [k, v] of Object.entries(f)) {
+    if (k === 'aspect') continue;
+    state.params[k] = v;
+  }
+  if (f.grainSize) {
+    const d = stockDefaults(state.params.stock);
+    state.params.grain = +(d.grain * (id === 'super8' ? 1.4 : id === '16mm' ? 1.2 : 1)).toFixed(3);
+  }
+  if (f.aspect) { setAspect(f.aspect); return; }
+  syncAll(); requestRender(); commit();
+}
 function buildVideoControls() {
   segButtons($('profileList'), [['auto', 'Auto'], ['standard', 'Standard'], ['flog', 'F-Log'], ['flog2', 'F-Log2']], (id) => {
     state.params.profile = id; syncAll(); requestRender(); commit();
   });
-  const host = $('motionToggles');
-  host.innerHTML = '';
+  segButtons($('formatList'), FORMATS, (id) => applyFormat(id));
+  for (const host of [$('motionToggles'), $('fxToggles')]) host.innerHTML = '';
   for (const m of MOTION) {
     const row = document.createElement('div');
     row.className = 'motion';
     row.dataset.key = m.key;
-    row.innerHTML = `<label class="check"><input type="checkbox"> <span>${m.label}<small class="hint">${m.hint}</small></span></label>
-      <input type="range" min="0.05" max="1" step="0.01" aria-label="${m.label} strength">`;
+    row.innerHTML = `<label class="check"><input type="checkbox"> <span>${m.label}<small class="hint">${m.hint}</small></span></label>`
+      + (m.bool ? '' : `<input type="range" min="0.05" max="1" step="0.01" aria-label="${m.label} strength">`);
     row.querySelector('label').appendChild(infoButton(m.key));
     const box = row.querySelector('input[type=checkbox]');
     const range = row.querySelector('input[type=range]');
     box.addEventListener('change', () => {
-      state.params[m.key] = box.checked ? (state.params[`${m.key}Last`] || m.on) : 0;
+      state.params[m.key] = m.bool ? box.checked : (box.checked ? (state.params[`${m.key}Last`] || m.on) : 0);
       syncAll(); requestRender(); commit();
     });
-    range.addEventListener('input', () => { state.params[m.key] = parseFloat(range.value); state.params[`${m.key}Last`] = state.params[m.key]; requestRender(); });
-    range.addEventListener('change', () => commit());
-    host.appendChild(row);
+    range?.addEventListener('input', () => { state.params[m.key] = parseFloat(range.value); state.params[`${m.key}Last`] = state.params[m.key]; requestRender(); });
+    range?.addEventListener('change', () => commit());
+    (m.group === 'fx' ? $('fxToggles') : $('motionToggles')).appendChild(row);
   }
 }
 function syncVideoControls() {
   $('videoGroup').hidden = !state.video;
   if (!state.video) return;
   pressed('#profileList button', state.params.profile || 'auto');
-  const det = state.video.detected;
+  const det = state.video.clips.find((c) => c.kind === 'video')?.detected;
   const prof = state.params.profile || 'auto';
   $('profileNote').textContent = prof === 'auto'
     ? (det ? 'Looks like log footage, decoded as F-Log2. Pick F-Log if you shot that.' : 'Looks like a normal (Rec.709) clip.')
     : prof === 'standard' ? '' : 'Decoded to scene light before the film look.';
+  pressed('#formatList button', state.params.format || 'none');
+  if (!document.activeElement?.closest?.('.title-card')) renderTitles();
+}
+// ---- titles (video)
+function titleTime() { return state.video ? state.video.time : 0; }
+function renderTitles() {
+  const host = $('titleList');
+  host.innerHTML = '';
+  const list = state.params.titles || [];
+  if (!list.length) host.innerHTML = '<p class="note" style="margin:0">No titles yet.</p>';
+  list.forEach((ti, idx) => {
+    const card = document.createElement('div');
+    card.className = 'title-card';
+    card.innerHTML = `
+      <textarea rows="2" aria-label="Title text"></textarea>
+      <div class="row">
+        <select class="t-font" aria-label="Font">${FONTS.map((f) => `<option value="${f.id}" style="font-family:'${f.family}'">${f.label}</option>`).join('')}</select>
+        <select class="t-pos" aria-label="Position">${POSITIONS.map(([id, l]) => `<option value="${id}">${l}</option>`).join('')}</select>
+        <select class="t-col" aria-label="Colour"><option value="white">White</option><option value="cream">Cream</option><option value="yellow">Yellow</option></select>
+      </div>
+      <div class="row t-size"><span class="note" style="margin:0">Size</span><input type="range" min="0.03" max="0.18" step="0.005" aria-label="Size"></div>
+      <div class="row t-times">
+        <label>From <input type="number" class="t-start" min="0" step="0.1"></label><button class="btn ghost small t-now-start" title="Set to the current playback time">Now</button>
+        <label>to <input type="number" class="t-end" min="0" step="0.1"></label><button class="btn ghost small t-now-end" title="Set to the current playback time">Now</button>
+      </div>
+      <div class="row"><label class="check" style="margin:0"><input type="checkbox" class="t-shadow"> Soft shadow</label><button class="btn ghost small t-del" style="margin-left:auto">Remove</button></div>`;
+    const q = (sel) => card.querySelector(sel);
+    q('textarea').value = ti.text;
+    q('.t-font').value = ti.font; q('.t-pos').value = ti.pos; q('.t-col').value = ti.colour;
+    q('.t-size input').value = ti.size;
+    q('.t-start').value = ti.start; q('.t-end').value = ti.end;
+    q('.t-shadow').checked = ti.shadow !== false;
+    const set = (k, v, save = true) => { ti[k] = v; requestRender(); state.timeline?.render(); if (save) commitSoon(); };
+    q('textarea').addEventListener('input', (e) => set('text', e.target.value));
+    q('.t-font').addEventListener('change', (e) => set('font', e.target.value));
+    q('.t-pos').addEventListener('change', (e) => set('pos', e.target.value));
+    q('.t-col').addEventListener('change', (e) => set('colour', e.target.value));
+    q('.t-size input').addEventListener('input', (e) => set('size', parseFloat(e.target.value)));
+    q('.t-start').addEventListener('change', (e) => set('start', Math.max(0, parseFloat(e.target.value) || 0)));
+    q('.t-end').addEventListener('change', (e) => set('end', Math.max(0, parseFloat(e.target.value) || 0)));
+    q('.t-shadow').addEventListener('change', (e) => set('shadow', e.target.checked));
+    q('.t-now-start').addEventListener('click', () => { set('start', +titleTime().toFixed(1)); q('.t-start').value = ti.start; });
+    q('.t-now-end').addEventListener('click', () => { set('end', +titleTime().toFixed(1)); q('.t-end').value = ti.end; });
+    q('.t-del').addEventListener('click', () => { list.splice(idx, 1); renderTitles(); requestRender(); state.timeline?.render(); commit(); });
+    card.dataset.index = idx;
+    host.appendChild(card);
+  });
+}
+let commitTimer;
+function commitSoon() { clearTimeout(commitTimer); commitTimer = setTimeout(commit, 700); }
+function addTitle() {
+  state.params.titles = [...(state.params.titles || []), newTitle(titleTime())];
+  renderTitles(); requestRender(); state.timeline?.render(); commit();
+  showTitleCard(state.params.titles.length - 1);
+}
+$('btnAddTitle').addEventListener('click', addTitle);
+$('btnAddTitleTl').addEventListener('click', addTitle);
+// Opens the Frame tab at a title's card, so its words and font can be edited.
+function showTitleCard(i) {
+  document.querySelector('.tabs button[data-tab="frame"]')?.click();
+  const card = document.querySelector(`.title-card[data-index="${i}"]`);
+  if (!card) return;
+  card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  card.classList.add('flash');
+  setTimeout(() => card.classList.remove('flash'), 900);
+}
+
+function syncToggles() {
   for (const m of MOTION) {
     const row = document.querySelector(`.motion[data-key="${m.key}"]`);
+    if (!row) continue;
     const v = state.params[m.key] || 0;
-    row.querySelector('input[type=checkbox]').checked = v > 0;
+    row.querySelector('input[type=checkbox]').checked = !!v;
     const range = row.querySelector('input[type=range]');
-    range.hidden = !(v > 0);
-    range.value = v || m.on;
+    if (range) { range.hidden = !(v > 0); range.value = v || m.on; }
   }
 }
 
 function buildEras() {
   segButtons($('eraList'), ERAS.map((e) => [e.id, e.label]), (id) => {
     store('filmlab:era', id);
-    if (state.photo) applySuggestion(id);
+    if (state.photo || state.video) applySuggestion(id);
     else { state.params.era = id; syncAll(); }
   });
   $('btnSuggest').addEventListener('click', () => applySuggestion(currentEra()));
@@ -662,9 +769,9 @@ function previewEdge() {
 }
 
 function closeVideo() {
+  state.timeline?.destroy(); state.timeline = null;
   if (state.video) { state.video.close(); state.video = null; }
-  $('viewer').classList.remove('video');
-  $('videoView').hidden = true;
+  $('timeline').hidden = true;
 }
 
 async function openItem(item) {
@@ -782,6 +889,8 @@ function saveEdit() {
   clearTimeout(saveTimer);
   const item = state.video ? state.video.item : state.photo;
   const params = clone(state.params);
+  // A film keeps its clip list with the first clip's edit.
+  if (state.video) params.sequence = state.video.clips.map((c) => ({ name: c.name, path: c.path, kind: c.kind, in: +c.in.toFixed(3), out: +c.out.toFixed(3) }));
   saveTimer = setTimeout(async () => {
     try {
       if (item.path && state.host) await saveEditFor(item.path, params);
@@ -1048,11 +1157,11 @@ async function openDir(dir) {
         const ext = e.name.split('.').pop().toUpperCase();
         const vid = isVideo(e.name);
         const raw = kindOf(e.name) === 'raw';
-        b.innerHTML = (vid ? '' : `<img loading="lazy" alt="" src="api/thumb?path=${encodeURIComponent(e.path)}&m=${e.mtime}">`)
+        b.innerHTML = `<img loading="lazy" alt="" src="api/thumb?path=${encodeURIComponent(e.path)}&m=${e.mtime}">`
           + `<span class="badge${raw ? ' raw' : vid ? ' video' : ''}">${escapeHtml(ext)}</span>`
           + `<span class="name">${escapeHtml(e.name.replace(/\.[^.]+$/, ''))}</span>`;
         b.title = e.name;
-        b.querySelector('img')?.addEventListener('error', (ev) => ev.target.remove());
+        b.querySelector('img')?.addEventListener('error', (ev) => { ev.target.remove(); if (vid) videoThumb(e, b); });
         b.addEventListener('click', () => {
           if (state.select.on) { toggleSelected(e.path, b); return; }
           openItem({ name: e.name, path: e.path, mtime: e.mtime });
@@ -1368,7 +1477,7 @@ async function doExport(dest) {
     if (state.video) {
       const msg = await state.video.export(state.params, dest, {
         dialog: dlg, bar: $('exBar'), status: $('exStatus'), time: $('exTime'), host: !!state.host, fmtTime,
-      });
+      }, `${state.video.item.name.replace(/\.[^.]+$/, '')}_film.mp4`);
       finishMessage(true, msg, state.video.item.name, t0);
     } else if (batchItems) {
       const items = batchItems;
@@ -1418,26 +1527,121 @@ async function doExport(dest) {
   }
 }
 $('btnDownload').addEventListener('click', () => doExport('download'));
+$('lutInput').innerHTML = LUT_INPUTS.map(([id, label]) => `<option value="${id}">${label}</option>`).join('');
+$('btnLut').addEventListener('click', async () => {
+  const input = $('lutInput').value;
+  const st = STOCK_BY_ID[state.params.stock];
+  const base = (state.video?.item.name || state.photo?.name || 'look').replace(/\.[^.]+$/, '');
+  const name = `${base}_${(st?.name || 'film').replace(/[^\w]+/g, '')}_${input}.cube`;
+  try {
+    const text = makeCube(engine, state.params, input, 33, `${st?.name || 'Film'} (${input})`);
+    requestRender();
+    const blob = new Blob([text], { type: 'text/plain' });
+    if (state.host) {
+      const res = await api('export?name=' + encodeURIComponent(name), { method: 'POST', body: blob, headers: { 'Content-Type': 'text/plain' } });
+      toast(`Saved ${name} to ${(await res.json()).savedTo}.`);
+    } else {
+      await deliver(blob, name, 'download', null);
+      toast(`Downloaded ${name}.`);
+    }
+  } catch (e) {
+    toast('Could not make the LUT: ' + e.message, true, 6000);
+  }
+});
 $('btnSaveHost').addEventListener('click', () => doExport('host'));
 
 // ---------------------------------------------------------------- video
+async function loadBlob(item) {
+  return item.file || await (await api('file?path=' + encodeURIComponent(item.path))).blob();
+}
+
+// A photo on the timeline: decoded once and turned into a plain picture.
+async function photoForTimeline(item, blob) {
+  const bytes = await blob.arrayBuffer();
+  const d = fit(await decode(bytes, item.name, 'preview'), 2400);
+  const c = document.createElement('canvas');
+  c.width = d.width; c.height = d.height;
+  const ctx = c.getContext('2d');
+  if (d.source) ctx.drawImage(d.source, 0, 0, d.width, d.height);
+  else if (d.kind === 'srgb8') ctx.putImageData(new ImageData(new Uint8ClampedArray(d.data.buffer, d.data.byteOffset, d.data.length), d.width, d.height), 0, 0);
+  else {
+    // RAW: scene light, exposed like the photo editor's auto start, to sRGB.
+    const k = Math.pow(2, engine.baseline + autoExposure(d, engine.baseline)) / 65535;
+    const out = ctx.createImageData(d.width, d.height);
+    const enc = (v) => { v = v / (1 + v * 0.25) * 1.25; v = Math.min(1, v); return 255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055); };
+    for (let i = 0, j = 0; i < d.data.length; i += 3, j += 4) {
+      out.data[j] = enc(d.data[i] * k); out.data[j + 1] = enc(d.data[i + 1] * k); out.data[j + 2] = enc(d.data[i + 2] * k); out.data[j + 3] = 255;
+    }
+    ctx.putImageData(out, 0, 0);
+  }
+  return c;
+}
+
+// A look for a clip seen for the first time: its middle frame, read like a photo.
+function suggestForVideo(project, eraId) {
+  const c = project.clips[0];
+  if (!c) return;
+  const w = 240, h = Math.max(2, Math.round(240 * c.height / c.width));
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  cv.getContext('2d').drawImage(c.kind === 'video' ? c.el : c.img, 0, 0, w, h);
+  // A new look keeps the frame, titles and every effect switch the user set.
+  const keep = pick(state.params, ['crop', 'angle', 'aspect', 'variation', 'titles', 'profile', 'format',
+    'weave', 'flicker', 'dirt', 'opticalSound', 'cadence24', 'rollFlash', 'falloff', 'fringe']);
+  const res = suggest({ kind: 'srgb8', width: w, height: h, source: cv }, eraId, { keep, seed: engine.seed, video: true });
+  // Log footage is read in its decoded form by the engine, so leave exposure alone.
+  if (c.detected) res.params.exposure = 0;
+  state.params = res.params;
+  $('suggestReason').textContent = res.reason;
+}
+
 async function openVideo(item) {
   busy('Opening video…');
   try {
-    const file = item.file || await (await api('file?path=' + encodeURIComponent(item.path))).blob();
     closeVideo();
     if (state.zoom) setZoom(false);
     engine.release(state.src); state.src = null;
     engine.release(state.thumbSrc); state.thumbSrc = null;
     engine.setSeed(item.name);
-    const session = await VideoSession.open(item, file, engine, { videoEl: $('videoView'), canvas: view });
-    state.video = session;
+    const project = new Project({ engine, canvas: view, load: loadBlob, decodePhoto: photoForTimeline });
+    project.item = item;
+    state.video = project;
     state.photo = null;
+    await project.addClip(item);
     const saved = await loadEdit(item);
-    state.params = saved || defaultParams(state.params.stock);
+    // Bring back the rest of the film saved with this clip.
+    const seq = saved?.sequence;
+    if (seq?.length) {
+      const first = project.clips[0];
+      first.in = seq[0].in ?? 0; first.out = Math.min(seq[0].out ?? first.out, first.srcDuration);
+      for (const e of seq.slice(1)) {
+        if (!e.path || !state.host) continue;
+        busy(`Adding ${e.name}…`);
+        try {
+          const c = await project.addClip({ name: e.name, path: e.path });
+          project.trimClip(c.id, e.in ?? 0, e.out ?? c.out);
+        } catch (err) { toast(`${e.name} is missing from the film: ${err.message}`, true, 5000); }
+      }
+    }
+    if (saved) {
+      delete saved.sequence;
+      state.params = saved;
+      $('suggestReason').textContent = '';
+    } else {
+      state.params = defaultParams(state.params.stock);
+      suggestForVideo(project, currentEra());
+    }
     resetHistory();
+    $('timeline').hidden = false;
+    state.timeline = new Timeline($('timeline'), project, {
+      titles: () => (state.params.titles ||= []),
+      onTitlesChanged: (final) => { requestRender(); if (final) { renderTitles(); commit(); } },
+      onSelectTitle: (i) => showTitleCard(i),
+      onChanged: () => { $('fileMeta').textContent = project.description; saveEdit(); },
+    });
+    project.on(() => { $('fileMeta').textContent = project.description; });
     $('fileName').textContent = item.name;
-    $('fileMeta').textContent = session.description;
+    $('fileMeta').textContent = project.description;
     $('viewer').classList.add('has-image');
     $('btnExport').disabled = false;
     for (const id of ['btnCompare', 'btnZoom']) $(id).disabled = true;
@@ -1446,10 +1650,121 @@ async function openVideo(item) {
     if (window.matchMedia('(max-width: 860px)').matches) $('library').hidden = true;
   } catch (e) {
     console.error(e);
+    closeVideo();
     toast(`Could not open ${item.name}: ${e.message}`, true, 7000);
   } finally {
     busy(null);
   }
+}
+
+// ---- assets: library clips and photos to add to the film
+let assetDir = null;
+async function openAssets(dir = assetDir ?? state.dir) {
+  assetDir = dir;
+  $('assets').hidden = false;
+  const grid = $('assetGrid');
+  grid.innerHTML = '';
+  if (!state.host) { $('assetNote').textContent = 'Pick files from this computer.'; return; }
+  try {
+    const data = await (await api('list?dir=' + encodeURIComponent(dir))).json();
+    const crumbs = $('assetCrumbs');
+    crumbs.innerHTML = '';
+    const parts = data.dir ? data.dir.split('/') : [];
+    const mk = (label, target) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.addEventListener('click', () => openAssets(target));
+      crumbs.appendChild(b);
+    };
+    mk(data.rootName || 'Photos', '');
+    parts.forEach((p, i) => { const sp = document.createElement('span'); sp.textContent = '/'; crumbs.appendChild(sp); mk(p, parts.slice(0, i + 1).join('/')); });
+    const inFilm = new Set(state.video?.clips.map((c) => c.path));
+    for (const e of data.entries) {
+      const b = document.createElement('button');
+      b.className = 'lib-item' + (e.type === 'dir' ? ' dir' : '');
+      if (e.type === 'dir') {
+        b.innerHTML = `<span class="inner">${ICON_DIR}<span>${escapeHtml(e.name)}</span></span>`;
+        b.addEventListener('click', () => openAssets(e.path));
+      } else {
+        const vid = isVideo(e.name);
+        b.innerHTML = `<img loading="lazy" alt="" src="api/thumb?path=${encodeURIComponent(e.path)}&m=${e.mtime}">`
+          + `<span class="badge${vid ? ' video' : ''}">${escapeHtml(e.name.split('.').pop().toUpperCase())}</span>`
+          + `<span class="name">${escapeHtml(e.name.replace(/\.[^.]+$/, ''))}</span>`
+          + (inFilm.has(e.path) ? '<span class="added">In film</span>' : '');
+        const img = b.querySelector('img');
+        img.addEventListener('error', () => { img.remove(); if (vid) videoThumb(e, b); });
+        b.addEventListener('click', () => addAsset({ name: e.name, path: e.path, mtime: e.mtime }, b));
+      }
+      grid.appendChild(b);
+    }
+    $('assetNote').textContent = '';
+  } catch (err) {
+    $('assetNote').textContent = 'Could not list the library: ' + err.message;
+  }
+}
+
+async function addAsset(item, tile) {
+  const p = state.video;
+  if (!p) return;
+  const sel = state.timeline?.sel;
+  const after = sel?.type === 'clip' ? p.clips.findIndex((c) => c.id === sel.id) + 1 : p.clips.length;
+  busy(`Adding ${item.name}…`);
+  try {
+    const c = await p.addClip(item, after || p.clips.length);
+    state.timeline.sel = { type: 'clip', id: c.id };
+    if (!tile?.querySelector('.added')) tile?.insertAdjacentHTML('beforeend', '<span class="added">In film</span>');
+    state.timeline.render();
+    saveEdit();
+  } catch (e) {
+    toast(`Could not add ${item.name}: ${e.message}`, true, 6000);
+  } finally {
+    busy(null);
+  }
+}
+view.addEventListener('click', () => {
+  if (!state.video || state.cropMode) return;
+  if (state.video.playing) state.video.pause(); else state.video.play();
+});
+$('btnAddClip').addEventListener('click', () => openAssets());
+$('btnAssetsClose').addEventListener('click', () => { $('assets').hidden = true; });
+$('assets').addEventListener('click', (e) => { if (e.target === $('assets')) $('assets').hidden = true; });
+$('assetFile').addEventListener('change', async (e) => {
+  for (const f of [...e.target.files]) await addAsset({ name: f.name, file: f, path: null });
+  e.target.value = '';
+});
+
+// ---- video thumbnails for the library: made here from a frame, kept by the app
+const thumbQueue = [];
+let thumbBusy = false;
+function videoThumb(entry, tile) {
+  thumbQueue.push({ entry, tile });
+  if (!thumbBusy) nextVideoThumb();
+}
+async function nextVideoThumb() {
+  const job = thumbQueue.shift();
+  if (!job) { thumbBusy = false; return; }
+  thumbBusy = true;
+  const { entry, tile } = job;
+  const v = document.createElement('video');
+  v.muted = true; v.preload = 'metadata'; v.playsInline = true;
+  try {
+    v.src = 'api/file?path=' + encodeURIComponent(entry.path);
+    await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = rej; setTimeout(rej, 15000); });
+    v.currentTime = Math.min(1, (v.duration || 2) / 3);
+    await new Promise((res, rej) => { v.onseeked = res; v.onerror = rej; setTimeout(rej, 15000); });
+    const c = document.createElement('canvas');
+    const k = 320 / Math.max(v.videoWidth, v.videoHeight);
+    c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.8));
+    const img = document.createElement('img');
+    img.alt = '';
+    img.src = URL.createObjectURL(blob);
+    tile.prepend(img);
+    fetch('api/thumb?path=' + encodeURIComponent(entry.path), { method: 'PUT', body: blob }).catch(() => {});
+  } catch { /* this device cannot decode the clip; the tile keeps its label */ }
+  v.removeAttribute('src'); v.load();
+  nextVideoThumb();
 }
 
 // ---------------------------------------------------------------- start
@@ -1457,6 +1772,7 @@ async function start() {
   buildStocks();
   buildEras();
   buildVideoControls();
+  loadFonts();
   buildSliders();
   attachInfo();
   syncAll();

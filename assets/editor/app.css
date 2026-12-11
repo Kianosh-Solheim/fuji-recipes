@@ -62,6 +62,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
 /* ---------- Layout ---------- */
 main { flex: 1; min-height: 0; display: flex; }
+.center { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.center > .viewer { flex: 1; min-height: 0; }
 .viewer {
   flex: 1; min-width: 0; position: relative;
   display: flex; align-items: center; justify-content: center;
@@ -296,7 +298,9 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
   .brand { font-size: 11px; }
   .file { font-size: 13px; max-width: 100%; }
   main { flex-direction: column; }
-  .viewer { flex: 1 1 52%; padding: 10px; min-height: 0; }
+  .center { flex: 1 1 56%; }
+  .viewer { padding: 10px; min-height: 0; }
+  .tl-tools .btn { padding: 0 8px; }
   .panel { width: auto; flex: 1 1 48%; border-left: 0; border-top: 1px solid var(--border); }
   .stocks { display: flex; overflow-x: auto; gap: 8px; scroll-snap-type: x proximity; padding-bottom: 4px; }
   .stock { flex: 0 0 104px; scroll-snap-align: start; }
@@ -339,3 +343,61 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
 .motion .hint { display: block; font-size: 11.5px; margin-top: 1px; }
 .stamp-label { margin: 10px 0 4px; }
 #stampOptions .seg button { min-width: 60px; }
+
+.title-card { border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin: 6px 0; background: var(--surface); }
+.title-card textarea { width: 100%; resize: vertical; border-radius: 8px; border: 1px solid var(--border); background: var(--ground); color: var(--text); padding: 6px 8px; font: inherit; }
+.title-card .row { margin-top: 8px; flex-wrap: wrap; }
+.title-card select { flex: 1; min-width: 0; height: 32px; border-radius: 8px; border: 1px solid var(--border); background: var(--ground); color: var(--text); }
+.title-card .t-size input { flex: 1; }
+.title-card .t-times label { display: flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
+.title-card input[type=number] { width: 62px; height: 30px; border-radius: 8px; border: 1px solid var(--border); background: var(--ground); color: var(--text); padding: 0 6px; }
+
+/* ---------- Timeline ---------- */
+.timeline { flex: none; border-top: 1px solid var(--border); background: var(--surface); user-select: none; -webkit-user-select: none; }
+.tl-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; flex-wrap: wrap; }
+.tl-time { font: 600 12.5px/1 ui-monospace, "SF Mono", Menlo, monospace; color: var(--muted); min-width: 108px; }
+.tl-play { min-width: 40px; justify-content: center; }
+.tl-tools { margin-left: auto; display: flex; gap: 4px; flex-wrap: wrap; }
+.tl-scroll { overflow-x: auto; overflow-y: hidden; padding-bottom: 6px; }
+.tl-inner { position: relative; height: 128px; }
+.tl-ruler { position: absolute; left: 0; right: 0; top: 0; height: 20px; cursor: ew-resize; touch-action: none;
+  border-bottom: 1px solid var(--border); }
+.tl-ruler span { position: absolute; top: 3px; transform: translateX(-50%); font-size: 10.5px; color: var(--muted); white-space: nowrap; pointer-events: none; }
+.tl-ruler span::after { content: ""; position: absolute; left: 50%; top: 13px; height: 5px; border-left: 1px solid var(--muted); opacity: .6; }
+.tl-clips { position: absolute; left: 0; right: 0; top: 26px; height: 62px; }
+.tl-titles { position: absolute; left: 0; right: 0; top: 94px; height: 28px; touch-action: none;
+  background: repeating-linear-gradient(90deg, transparent 0 11px, rgba(255,255,255,.025) 11px 12px); border-radius: 6px; }
+.tl-empty { margin: 18px 12px; color: var(--muted); font-size: 13px; }
+.tl-clip, .tl-title { position: absolute; top: 0; bottom: 0; border-radius: 7px; overflow: hidden; touch-action: none; cursor: grab; }
+.tl-clip { background: #000 repeat-x left center / auto 100%; border: 2px solid #3a332c;
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,.5); }
+/* Sprocket holes, so the row reads as a strip of film */
+.tl-clip::before, .tl-clip::after { content: ""; position: absolute; left: 0; right: 0; height: 6px; pointer-events: none;
+  background: repeating-linear-gradient(90deg, rgba(10,9,8,.85) 0 4px, transparent 4px 7px, rgba(235,225,210,.35) 7px 11px, transparent 11px 14px); }
+.tl-clip::before { top: 0; } .tl-clip::after { bottom: 0; }
+.tl-clip.photo { border-style: dashed; }
+.tl-clip.selected, .tl-title.selected { border-color: var(--accent); }
+.tl-clip.dragging { opacity: .8; z-index: 3; box-shadow: 0 8px 22px rgba(0,0,0,.6); cursor: grabbing; }
+.tl-label { position: absolute; left: 12px; right: 12px; bottom: 9px; font-size: 11px; font-weight: 600; color: #fff;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 3px #000, 0 0 2px #000; pointer-events: none; }
+.tl-title { background: #4a3a22; border: 2px solid #6b5432; }
+.tl-title .tl-label { bottom: 5px; color: #f6e2c0; text-shadow: none; }
+.tl-grip { position: absolute; top: 0; bottom: 0; width: 12px; cursor: ew-resize; z-index: 1; }
+.tl-grip.l { left: 0; } .tl-grip.r { right: 0; }
+.tl-grip::after { content: ""; position: absolute; top: 30%; bottom: 30%; left: 4px; width: 3px; border-radius: 2px; background: rgba(255,255,255,.75); }
+.tl-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--safelight); pointer-events: none; z-index: 4; }
+.tl-head::before { content: ""; position: absolute; top: 0; left: -5px; border: 6px solid transparent; border-top: 8px solid var(--safelight); }
+
+/* ---------- Assets ---------- */
+.assets { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; justify-content: center; }
+.assets-card { width: min(760px, 100%); max-height: 78vh; display: flex; flex-direction: column; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 16px 16px 0 0; padding: 14px; }
+.assets-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.assets-head .crumbs { flex: 1; min-width: 0; overflow-x: auto; }
+.assets-grid { overflow-y: auto; min-height: 0; flex: 1; }
+.lib-item .added { position: absolute; top: 6px; right: 6px; background: var(--accent); color: var(--accent-ink); border-radius: 10px; font-size: 10.5px; font-weight: 700; padding: 2px 6px; }
+.title-card.flash { border-color: var(--accent); transition: border-color .2s; }
+.export .lut { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin: 6px 0; }
+.export .lut summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.export .lut label { margin-top: 8px; }
+.export .lut .btn { margin-top: 8px; }

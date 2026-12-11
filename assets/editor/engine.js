@@ -148,6 +148,8 @@ uniform float uHalAmt, uBloomAmt;
 uniform float uHalThresh;     // halation threshold in this source's light scale
 uniform float uSharpen, uClarity;
 uniform float uSoften;        // lens + scan softness, 0..1
+uniform float uFalloff;       // projected-print edge falloff: softer, darker edges
+uniform float uFringe;        // colour fringing: red/blue layers slightly out of register
 uniform float uShadowGrain;   // extra grain and mottling in underexposed areas
 uniform float uFloorEv;       // thin-negative floor: below this exposure, tones merge into flat base fog
 
@@ -236,20 +238,35 @@ void main() {
   vec2 P = uCenter + uRot * (Q - uCenter);
   vec2 suv = P / uSrcFull;
 
+  // Distance from the frame centre: 0 at the centre, 1 in the corners.
+  vec2 dd0 = (uv - 0.5) * vec2(uAspect, 1.0);
+  float rr = length(dd0) / length(vec2(uAspect, 1.0) * 0.5);
+
   vec3 raw = sampleSrc(P);
+
+  // Colour fringing: the red and blue records sit a fraction of a pixel out of
+  // register, a little more towards the edges.
+  if (uFringe > 0.0) {
+    vec2 radial = (P - uCenter) / max(length(P - uCenter), 1e-3) * rr;
+    vec2 o = (radial + vec2(0.6, 0.35)) * uFringe * uRefH / 2200.0 / uFootprint;
+    raw.r = sampleSrc(P + o).r;
+    raw.b = sampleSrc(P - o).b;
+  }
 
   // Softness: consumer lenses and lab scans don't resolve the finest detail.
   // The radius is set in full-resolution pixels, so preview and export agree.
-  if (uSoften > 0.0) {
+  // Projection softens the edges further.
+  float soft = max(uSoften, uFalloff * smoothstep(0.45, 1.0, rr) * 0.9);
+  if (soft > 0.0) {
     // A consumer lens and lab scan resolve roughly 1/1500 of the frame height.
-    float rs = (0.4 + uSoften * 1.6) * uRefH / 1600.0 / uFootprint;
+    float rs = (0.4 + soft * 1.6) * uRefH / 1600.0 / uFootprint;
     if (rs > 0.25) {
       vec3 acc = raw * 0.2;
       for (int i = 0; i < 8; i++) {
         float a = float(i) * 0.7853982;
         acc += sampleSrc(P + uRot * vec2(cos(a), sin(a)) * rs) * 0.1;
       }
-      raw = mix(raw, acc, clamp(uSoften * 1.2, 0.0, 1.0));
+      raw = mix(raw, acc, clamp(soft * 1.2, 0.0, 1.0));
     }
   }
 
@@ -278,6 +295,11 @@ void main() {
   vec2 d = (uv - 0.5) * vec2(uAspect, 1.0);
   float r2 = dot(d, d) / dot(vec2(uAspect, 1.0) * 0.5, vec2(uAspect, 1.0) * 0.5);
   lin *= exp2(-uVignette * 1.6 * r2 * r2 - uVignette * 0.4 * r2);
+  // Projected print: the lamp's hot spot leaves the edges a little darker and warmer.
+  if (uFalloff > 0.0) {
+    float f = smoothstep(0.3, 1.05, rr);
+    lin *= exp2(-uFalloff * 1.1 * f) * mix(vec3(1.0), vec3(1.03, 1.0, 0.94), f * uFalloff);
+  }
 
   // Light leak: warm light fogging the film from one edge.
   if (uLeak > 0.0) {
@@ -642,6 +664,8 @@ export class FilmEngine {
     gl.uniform1f(u.uBloomAmt, glow.off ? 0 : r.bloom.amount);
     gl.uniform1f(u.uSharpen, r.sharpen);
     gl.uniform1f(u.uSoften, r.soften);
+    gl.uniform1f(u.uFalloff, r.falloff);
+    gl.uniform1f(u.uFringe, r.fringe);
     gl.uniform1f(u.uShadowGrain, r.shadowGrain);
     gl.uniform1f(u.uFloorEv, r.floorEv);
     gl.uniform1f(u.uClarity, glow.off ? 0 : r.clarity);

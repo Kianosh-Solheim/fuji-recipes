@@ -6,6 +6,7 @@ export const FRAMES = [
   { id: 'scan', label: 'Scan edge' },
   { id: 'print', label: 'Print border' },
   { id: 'strip', label: '35mm strip' },
+  { id: 'gate', label: 'Projector gate' },
 ];
 
 // Margins around an image of w x h for a frame type.
@@ -52,6 +53,8 @@ export function drawFrame(ctx, type, imgW, imgH, opts = {}) {
     drawScan(ctx, m, imgW, imgH, W, H, short, rand);
   } else if (type === 'strip') {
     drawStrip(ctx, m, imgW, imgH, W, H, opts);
+  } else if (type === 'gate') {
+    drawGate(ctx, m.l, m.t, imgW, imgH);
   }
   ctx.restore();
   drawDust(ctx, m.l, m.t, imgW, imgH, opts.dust, seed, opts.family === 'Slide');
@@ -519,59 +522,128 @@ export function composeInto(canvas, image, type, opts) {
 //  - a scratch runs down the frame for a stretch of frames, wandering slightly
 //  - now and then a soft chemical/bleach stain flashes for two or three frames
 // Deterministic per frame number, so preview and export match. Cheap enough for every frame.
+// Dirt and damage on a projected print, new every frame and deterministic
+// (the same frame always gets the same marks, so preview and export agree).
+//  - Most frames are clean. Marks come in dirtier stretches, as reels do.
+//  - White specks: dust on the negative, printed into every copy (clear spots).
+//    Black specks: dust on the print itself. Both slightly soft, as the
+//    projector lens sees them.
+//  - A hair caught in the gate stays put for seconds, quivering at an edge.
+//  - Scratches run down the reel for a second or more and wander sideways.
+//    Base-side scratches scatter light and print dark; emulsion scratches cut
+//    through the dye layers and show bright or cyan-green.
+//  - Rarely, a soft chemical stain for two or three frames.
 export function drawFilmDirt(ctx, w, h, frameNo, seed, amount) {
   if (!(amount > 0)) return;
   const frame = rng(((seed * 2654435761) ^ Math.imul(frameNo + 1, 2246822519)) >>> 0);
   const short = Math.min(w, h);
+  const soft = Math.max(0.35, short * 0.0006);
   ctx.save();
-  const specks = Math.floor(amount * amount * 10 * frame() + (frame() < amount * 0.8 ? 1 : 0));
+  ctx.filter = `blur(${soft.toFixed(2)}px)`;
+
+  // How dirty this stretch of the reel is (changes every two seconds or so).
+  const stretch = rng(((seed * 7919) ^ Math.imul(Math.floor(frameNo / 48) + 5, 2654435761)) >>> 0);
+  const dirtiness = amount * (0.35 + 1.3 * Math.pow(stretch(), 2));
+  // Poisson count of specks: usually none, now and then one to three.
+  const lambda = dirtiness * 1.6;
+  let specks = 0;
+  for (let L = Math.exp(-lambda), q = frame(); q > L && specks < 12; q *= frame()) specks++;
+
   for (let i = 0; i < specks; i++) {
-    const white = frame() < 0.6;
+    const white = frame() < 0.62;
     const x = frame() * w, y = frame() * h;
-    const r = short * (0.0008 + Math.pow(frame(), 3) * 0.006);
-    ctx.fillStyle = white ? `rgba(245,240,228,${(0.5 + frame() * 0.45).toFixed(2)})` : `rgba(8,6,5,${(0.5 + frame() * 0.45).toFixed(2)})`;
+    const r = short * (0.0007 + Math.pow(frame(), 3.5) * 0.0055);
+    const alpha = 0.55 + frame() * 0.4;
+    ctx.fillStyle = white ? `rgba(250,246,236,${alpha.toFixed(2)})` : `rgba(6,5,4,${alpha.toFixed(2)})`;
     ctx.beginPath();
-    const n = 7, rot = frame() * 6.28, st = 0.3 + frame() * 0.7;
+    const n = 9, rot = frame() * 6.28, st = 0.35 + frame() * 0.65;
     for (let k = 0; k <= n; k++) {
-      const a = (k / n) * Math.PI * 2, rr = r * (0.5 + frame() * 0.7);
-      const ex = Math.cos(a) * rr, ey = Math.sin(a) * rr * st;
+      const ang = (k / n) * Math.PI * 2, rr = r * (0.45 + frame() * 0.8);
+      const ex = Math.cos(ang) * rr, ey = Math.sin(ang) * rr * st;
       const X = x + ex * Math.cos(rot) - ey * Math.sin(rot), Y = y + ex * Math.sin(rot) + ey * Math.cos(rot);
       if (k) ctx.lineTo(X, Y); else ctx.moveTo(X, Y);
     }
     ctx.fill();
-    // Fine hairs on the gate show up as squiggles now and then.
-    if (frame() < 0.08) {
-      ctx.strokeStyle = white ? 'rgba(240,235,225,0.55)' : 'rgba(10,8,6,0.6)';
-      ctx.lineWidth = Math.max(0.7, short * 0.0008);
+    // A loose fibre now and then: a thin curling line, a single frame long.
+    if (frame() < 0.1) {
+      ctx.strokeStyle = white ? 'rgba(245,240,230,0.6)' : 'rgba(8,6,5,0.65)';
+      ctx.lineWidth = Math.max(0.6, short * 0.0007);
       ctx.beginPath();
-      let px = x, py = y, a = frame() * 6.28;
+      let px = x, py = y, ang = frame() * 6.28;
       ctx.moveTo(px, py);
-      for (let k = 0; k < 12; k++) { a += (frame() - 0.5) * 0.9; px += Math.cos(a) * short * 0.006; py += Math.sin(a) * short * 0.006; ctx.lineTo(px, py); }
+      for (let k = 0; k < 14; k++) { ang += (frame() - 0.5) * 0.8; px += Math.cos(ang) * short * 0.005; py += Math.sin(ang) * short * 0.005; ctx.lineTo(px, py); }
       ctx.stroke();
     }
   }
-  // Scratches: decided per stretch of 24 frames, wandering a little frame to frame.
-  const block = Math.floor(frameNo / 24);
-  const sb = rng(((seed * 40503) ^ Math.imul(block + 7, 3266489917)) >>> 0);
-  if (sb() < amount * 0.45) {
-    const x0 = sb() * w, light = sb() < 0.7;
-    const drift = Math.sin(frameNo * 0.37 + sb() * 6) * short * 0.002;
-    ctx.strokeStyle = light ? `rgba(235,232,220,${(0.18 + sb() * 0.25).toFixed(2)})` : `rgba(10,8,6,${(0.2 + sb() * 0.25).toFixed(2)})`;
-    ctx.lineWidth = Math.max(0.8, short * (0.0006 + sb() * 0.0012));
+
+  // A hair in the gate: decided per stretch of about six seconds, sharp at the
+  // edge of the frame, quivering slightly with every frame.
+  const hairBlock = Math.floor(frameNo / 140);
+  const hb = rng(((seed * 31337) ^ Math.imul(hairBlock + 13, 3266489917)) >>> 0);
+  if (hb() < amount * 0.35) {
+    const side = Math.floor(hb() * 4);
+    const along = 0.15 + hb() * 0.7;
+    const len = short * (0.05 + hb() * 0.09);
+    const bx = side === 1 ? w : side === 3 ? 0 : along * w;
+    const by = side === 0 ? 0 : side === 2 ? h : along * h;
+    let ang = [Math.PI / 2, Math.PI, -Math.PI / 2, 0][side] + (hb() - 0.5) * 0.9;
+    const curl = (hb() - 0.5) * 0.5;
+    const quiver = (frame() - 0.5) * 0.04;
+    ctx.filter = `blur(${(soft * 0.6).toFixed(2)}px)`;
+    ctx.strokeStyle = 'rgba(5,4,3,0.85)';
+    ctx.lineWidth = Math.max(0.8, short * 0.0011);
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(x0 + drift, 0);
-    for (let y = 0; y <= h; y += h / 8) ctx.lineTo(x0 + drift + Math.sin(y / h * 3 + block) * short * 0.002, y);
+    let px = bx, py = by;
+    ctx.moveTo(px, py);
+    for (let k = 0; k < 18; k++) {
+      ang += curl * 0.18 + quiver + Math.sin(k * 0.9 + hairBlock) * 0.05;
+      px += Math.cos(ang) * len / 18; py += Math.sin(ang) * len / 18;
+      ctx.lineTo(px, py);
+    }
     ctx.stroke();
   }
+
+  // Scratches: decided per second of film, wandering a little frame to frame.
+  ctx.filter = `blur(${(soft * 0.8).toFixed(2)}px)`;
+  const block = Math.floor(frameNo / 24);
+  for (let s2 = 0; s2 < 2; s2++) {
+    const sb = rng(((seed * 40503 + s2 * 977) ^ Math.imul(block + 7, 3266489917)) >>> 0);
+    if (sb() >= amount * (s2 ? 0.12 : 0.4)) continue;
+    // The same scratch tends to carry on into the next second: anchor its
+    // position to the longer stretch so it doesn't jump.
+    const lane = rng(((seed * 104729 + s2) ^ Math.imul(Math.floor(block / 3) + 1, 2654435761)) >>> 0);
+    const x0 = (0.08 + lane() * 0.84) * w + (sb() - 0.5) * short * 0.01;
+    const kind = sb();
+    const drift = Math.sin(frameNo * 0.31 + sb() * 6) * short * 0.0025;
+    const width = Math.max(0.7, short * (0.0005 + sb() * 0.0011));
+    const a = 0.22 + sb() * 0.3;
+    // Base-side: dark grey. Emulsion: bright, or cyan-green where only the top dye layers went.
+    ctx.strokeStyle = kind < 0.45 ? `rgba(14,12,10,${a.toFixed(2)})`
+      : kind < 0.75 ? `rgba(240,238,228,${a.toFixed(2)})` : `rgba(120,230,200,${(a * 0.9).toFixed(2)})`;
+    ctx.lineWidth = width;
+    // Some scratches flicker in and out along their length.
+    const broken = sb() < 0.35;
+    ctx.beginPath();
+    let pen = false;
+    for (let y = 0; y <= h; y += h / 24) {
+      const x = x0 + drift + Math.sin(y / h * 3 + block) * short * 0.002;
+      if (broken && frame() < 0.25) { pen = false; continue; }
+      if (pen) ctx.lineTo(x, y); else { ctx.moveTo(x, y); pen = true; }
+    }
+    ctx.stroke();
+  }
+
   // Chemical stain: rare, soft, warm or cyan, for a couple of frames.
+  ctx.filter = 'none';
   const stainBlock = Math.floor(frameNo / 3);
   const ss = rng(((seed * 9301) ^ Math.imul(stainBlock + 3, 2654435761)) >>> 0);
-  if (ss() < amount * 0.025) {
+  if (ss() < amount * 0.02) {
     const cx = ss() * w, cy = ss() * h, rad = short * (0.05 + ss() * 0.15);
     const warm = ss() < 0.6;
     const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
-    g.addColorStop(0, warm ? 'rgba(255,190,120,0.22)' : 'rgba(120,220,230,0.18)');
-    g.addColorStop(0.6, warm ? 'rgba(255,170,90,0.10)' : 'rgba(110,200,220,0.08)');
+    g.addColorStop(0, warm ? 'rgba(255,190,120,0.2)' : 'rgba(120,220,230,0.16)');
+    g.addColorStop(0.6, warm ? 'rgba(255,170,90,0.09)' : 'rgba(110,200,220,0.07)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.globalCompositeOperation = 'screen';
     ctx.fillStyle = g;
@@ -593,4 +665,25 @@ export function motionAt(t, frameNo, seed, weaveAmt, flickerAmt, h) {
   const zoom = 1 - weaveAmt * 0.01;          // hide the moving edges
   const ev = flickerAmt * (0.05 * Math.sin(2 * Math.PI * 1.9 * t + ph(6)) + 0.04 * Math.sin(2 * Math.PI * 7.3 * t + ph(7)) + 0.05 * (j() - 0.5));
   return { weave: [dx, dy, angle, zoom], ev };
+}
+
+// Projector or camera gate: the frame's rounded corners and soft dark edge,
+// as on projected Super 8 and 16mm. Drawn inside the picture.
+export function drawGate(ctx, x0, y0, w, h) {
+  const short = Math.min(w, h);
+  const r = short * 0.07, inset = short * 0.012;
+  const path = new Path2D();
+  path.rect(x0 - 2, y0 - 2, w + 4, h + 4);
+  const x = x0 + inset, y = y0 + inset, ww = w - inset * 2, hh = h - inset * 2;
+  path.moveTo(x + r, y);
+  path.arcTo(x + ww, y, x + ww, y + hh, r);
+  path.arcTo(x + ww, y + hh, x, y + hh, r);
+  path.arcTo(x, y + hh, x, y, r);
+  path.arcTo(x, y, x + ww, y, r);
+  path.closePath();
+  ctx.save();
+  ctx.filter = `blur(${(short * 0.006).toFixed(1)}px)`;
+  ctx.fillStyle = '#050403';
+  ctx.fill(path, 'evenodd');
+  ctx.restore();
 }

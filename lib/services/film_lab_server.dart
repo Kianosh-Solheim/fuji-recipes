@@ -186,6 +186,7 @@ class FilmLabServer {
     '.svg': 'image/svg+xml',
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
+    '.woff2': 'font/woff2',
   };
 
   Future<void> _asset(HttpRequest req, String rel) async {
@@ -222,10 +223,43 @@ class FilmLabServer {
       case ('GET', 'file'): {
         final f = File(_resolve(q['path']));
         if (!await f.exists()) return _status(res, HttpStatus.notFound, 'No such photo');
-        res.headers.set('Content-Type', 'application/octet-stream');
-        res.headers.contentLength = await f.length();
-        await res.addStream(f.openRead());
-        return res.close();
+        return _sendFile(req, f);
+      }
+      case ('PUT', 'thumb'): {
+        // Thumbnails the browser made (video frames), cached like the others.
+        final f = File(_resolve(q['path']));
+        if (!await f.exists()) return _status(res, HttpStatus.notFound, 'No such file');
+        final body = await _body(req, limit: 2 * 1024 * 1024);
+        await (await _thumbCache(q['path'], f)).writeAsBytes(body);
+        return _json(res, {'ok': true});
+      }
+      case ('POST', 'upload/start'): {
+        // Streaming export: the editor sends a large file in pieces.
+        final id = _newKey() + _newKey();
+        final tmp = File(p.join((await getTemporaryDirectory()).path, 'filmlab-upload-$id'));
+        await tmp.writeAsBytes(const []);
+        _uploads[id] = tmp;
+        return _json(res, {'id': id});
+      }
+      case ('PUT', 'upload'): {
+        final tmp = _uploads[q['id']];
+        if (tmp == null) return _status(res, HttpStatus.notFound, 'Unknown upload');
+        final pos = int.tryParse(q['pos'] ?? '') ?? 0;
+        final body = await _body(req, limit: 64 * 1024 * 1024);
+        final raf = await tmp.open(mode: FileMode.append);
+        try {
+          await raf.setPosition(pos);
+          await raf.writeFrom(body);
+        } finally {
+          await raf.close();
+        }
+        return _json(res, {'ok': true});
+      }
+      case ('POST', 'upload/finish'): {
+        final tmp = _uploads.remove(q['id']);
+        if (tmp == null) return _status(res, HttpStatus.notFound, 'Unknown upload');
+        final savedTo = await _deliver(tmp, q['name'] ?? 'film-lab.mp4', move: true);
+        return _json(res, {'savedTo': savedTo});
       }
       case ('GET', 'thumb'): {
         return _thumb(res, q['path']);
@@ -344,12 +378,46 @@ class FilmLabServer {
     return File(p.join(_data.path, 'edits', '${_fnv(rel)}.json'));
   }
 
+  final _uploads = <String, File>{};
+
+  Future<File> _thumbCache(String? rel, File f) async {
+    final st = await f.stat();
+    return File(p.join(_data.path, 'thumbs', '${_fnv('$rel|${st.modified.millisecondsSinceEpoch}')}.png'));
+  }
+
+  /// Sends a file, honouring Range requests so the browser can seek in videos.
+  Future<void> _sendFile(HttpRequest req, File f) async {
+    final res = req.response;
+    final len = await f.length();
+    res.headers.set('Accept-Ranges', 'bytes');
+    res.headers.set('Content-Type', isVideo(f.path) ? 'video/${p.extension(f.path).toLowerCase() == '.mov' ? 'quicktime' : 'mp4'}' : 'application/octet-stream');
+    final range = req.headers.value(HttpHeaders.rangeHeader);
+    final m = range == null ? null : RegExp(r'bytes=(\d*)-(\d*)').firstMatch(range);
+    if (m != null && len > 0) {
+      var start = int.tryParse(m.group(1) ?? '') ?? -1;
+      var end = int.tryParse(m.group(2) ?? '') ?? (len - 1);
+      if (start < 0) {
+        // "bytes=-N": the last N bytes.
+        start = (len - end).clamp(0, len - 1);
+        end = len - 1;
+      }
+      end = end.clamp(start, len - 1);
+      res.statusCode = HttpStatus.partialContent;
+      res.headers.set('Content-Range', 'bytes $start-$end/$len');
+      res.headers.contentLength = end - start + 1;
+      await res.addStream(f.openRead(start, end + 1));
+      return res.close();
+    }
+    res.headers.contentLength = len;
+    await res.addStream(f.openRead());
+    return res.close();
+  }
+
   Future<void> _thumb(HttpResponse res, String? rel) async {
     final f = File(_resolve(rel));
     if (!await f.exists()) return _status(res, HttpStatus.notFound, 'No such photo');
-    if (isVideo(f.path)) return _status(res, HttpStatus.notFound, 'No preview for video');
-    final st = await f.stat();
-    final cache = File(p.join(_data.path, 'thumbs', '${_fnv('$rel|${st.modified.millisecondsSinceEpoch}')}.png'));
+    final cache = await _thumbCache(rel, f);
+    if (isVideo(f.path) && !await cache.exists()) return _status(res, HttpStatus.notFound, 'No preview yet');
     if (!await cache.exists()) {
       final png = await _thumbQueue.run(() => makeThumbnail(f));
       if (png == null) return _status(res, HttpStatus.notFound, 'No preview');
@@ -365,23 +433,51 @@ class FilmLabServer {
     final safeName = p.basename(name).replaceAll(RegExp(r'[^\w.\- ]'), '_');
     // Videos can be large; photos stay well under this.
     final bytes = await _body(req, limit: 1536 * 1024 * 1024);
-    String savedTo;
-    if (saveToGallery != null) {
-      final tmp = File(p.join((await getTemporaryDirectory()).path, safeName));
-      await tmp.writeAsBytes(bytes);
-      savedTo = await saveToGallery!(tmp);
-      await tmp.delete().catchError((_) => tmp);
-    } else {
-      await exportDir.create(recursive: true);
-      var target = File(p.join(exportDir.path, safeName));
+    final tmp = File(p.join((await getTemporaryDirectory()).path, safeName));
+    await tmp.writeAsBytes(bytes);
+    final savedTo = await _deliver(tmp, safeName, move: true);
+    return _json(req.response, {'savedTo': savedTo});
+  }
+
+  /// Puts a finished export where it belongs: photos and videos in the gallery on
+  /// Android, other files (LUTs) in Download/Film Lab; on Linux all in the export folder.
+  Future<String> _deliver(File tmp, String name, {bool move = false}) async {
+    final safeName = p.basename(name).replaceAll(RegExp(r'[^\w.\- ]'), '_');
+    final ext = p.extension(safeName).toLowerCase();
+    final media = ext == '.jpg' || ext == '.jpeg' || isVideo(safeName);
+    try {
+      if (saveToGallery != null && media) {
+        final named = File(p.join(tmp.parent.path, safeName));
+        final file = tmp.path == named.path ? tmp : await tmp.rename(named.path);
+        try {
+          return await saveToGallery!(file);
+        } finally {
+          await file.delete().catchError((_) => file);
+        }
+      }
+      final dir = Platform.isAndroid && !media
+          ? Directory('/storage/emulated/0/Download/Film Lab')
+          : exportDir;
+      await dir.create(recursive: true);
+      var target = File(p.join(dir.path, safeName));
       var n = 2;
       while (await target.exists()) {
-        target = File(p.join(exportDir.path, '${p.basenameWithoutExtension(safeName)}-${n++}${p.extension(safeName)}'));
+        target = File(p.join(dir.path, '${p.basenameWithoutExtension(safeName)}-${n++}$ext'));
       }
-      await target.writeAsBytes(bytes);
-      savedTo = exportDir.path;
+      if (move) {
+        try {
+          await tmp.rename(target.path);
+        } on FileSystemException {
+          await tmp.copy(target.path);
+          await tmp.delete();
+        }
+      } else {
+        await tmp.copy(target.path);
+      }
+      return dir.path;
+    } finally {
+      if (await tmp.exists() && move) await tmp.delete().catchError((_) => tmp);
     }
-    return _json(req.response, {'savedTo': savedTo});
   }
 
   // ---------------------------------------------------------------- helpers
