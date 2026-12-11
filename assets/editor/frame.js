@@ -47,40 +47,133 @@ export function drawFrame(ctx, type, imgW, imgH, opts = {}) {
     ctx.lineWidth = Math.max(1, short * 0.0012);
     ctx.strokeRect(m.l, m.t, imgW, imgH);
   } else if (type === 'scan') {
-    // Filed negative carrier: black surround with a slightly irregular, rounded opening.
-    const inset = short * 0.006;
-    const rad = short * 0.012;
-    const x0 = m.l + inset, y0 = m.t + inset, x1 = m.l + imgW - inset, y1 = m.t + imgH - inset;
-    const jitter = short * 0.0025;
-    const path = new Path2D();
-    path.rect(0, 0, W, H);
-    const pts = [];
-    const edge = (ax, ay, bx, by, nx, ny) => {
-      const n = 60;
-      for (let i = 0; i < n; i++) {
-        const t = i / n;
-        const j = (rand() - 0.5) * jitter + Math.sin(t * 9 + rand()) * jitter * 0.4;
-        pts.push([ax + (bx - ax) * t + nx * j, ay + (by - ay) * t + ny * j]);
-      }
-    };
-    edge(x0 + rad, y0, x1 - rad, y0, 0, 1);
-    edge(x1, y0 + rad, x1, y1 - rad, -1, 0);
-    edge(x1 - rad, y1, x0 + rad, y1, 0, -1);
-    edge(x0, y1 - rad, x0, y0 + rad, 1, 0);
-    path.moveTo(pts[0][0], pts[0][1]);
-    for (const [px, py] of pts) path.lineTo(px, py);
-    path.closePath();
-    ctx.fillStyle = '#060606';
-    ctx.fill(path, 'evenodd');
-    // Faint light fringe where the carrier meets the film.
-    ctx.strokeStyle = 'rgba(255,240,220,0.07)';
-    ctx.lineWidth = short * 0.002;
-    ctx.stroke(path);
+    drawScan(ctx, m, imgW, imgH, W, H, short, rand);
   } else if (type === 'strip') {
     drawStrip(ctx, m, imgW, imgH, W, H, opts);
   }
   ctx.restore();
   return { W, H, m };
+}
+
+// Filed negative carrier, as on a real full-frame scan:
+// image -> soft frame edge -> a band of unexposed film base -> black carrier
+// with an irregular filed edge, plus a few specks of dust.
+function drawScan(ctx, m, imgW, imgH, W, H, short, rand) {
+  const x0 = m.l, y0 = m.t, x1 = m.l + imgW, y1 = m.t + imgH;
+
+  // 1. The frame edge on film is not razor sharp: darken softly into the base.
+  const fall = short * 0.008;
+  const edges = [
+    [x0, y0, x0 + fall, y0, x0, y0, fall, imgH],
+    [x1, y0, x1 - fall, y0, x1 - fall, y0, fall, imgH],
+    [x0, y0, x0, y0 + fall, x0, y0, imgW, fall],
+    [x0, y1, x0, y1 - fall, x0, y1 - fall, imgW, fall],
+  ];
+  for (const [gx0, gy0, gx1, gy1, rx, ry, rw, rh] of edges) {
+    const g = ctx.createLinearGradient(gx0, gy0, gx1, gy1);
+    g.addColorStop(0, 'rgba(14,10,8,0.75)');
+    g.addColorStop(1, 'rgba(14,10,8,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(rx, ry, rw, rh);
+  }
+
+  // 2. Irregular carrier opening, a little larger than the frame on some sides.
+  // Each side gets its own low-frequency wobble, so nothing repeats.
+  const wobble = () => {
+    const parts = [1.2, 3.1, 7.3, 17.9].map((f, i) => ({
+      f: f * (0.8 + rand() * 0.4), ph: rand() * Math.PI * 2, a: [1, 0.45, 0.22, 0.1][i],
+    }));
+    const base = (rand() - 0.3) * 0.7; // how far this side sits from the frame edge
+    return (t) => base + parts.reduce((acc, p) => acc + p.a * Math.sin(t * p.f * Math.PI * 2 + p.ph), 0) * 0.35
+      + (rand() - 0.5) * 0.06;
+  };
+  const amp = short * 0.0045, out = short * 0.004;
+  const sides = [wobble(), wobble(), wobble(), wobble()];
+  const radii = [0, 1, 2, 3].map(() => short * (0.006 + rand() * 0.012));
+  const pts = [];
+  const N = 160;
+  const side = (k, ax, ay, bx, by, nx, ny) => {
+    for (let i = 0; i < N; i++) {
+      const t = i / N;
+      const o = out + sides[k](t) * amp;
+      pts.push([ax + (bx - ax) * t - nx * o, ay + (by - ay) * t - ny * o]);
+    }
+  };
+  // Rounded corner joining two sides: centre inset by the radius, swept in 8 steps.
+  const corner = (cx, cy, r, a0, a1, k0, k1) => {
+    const o = out + ((sides[k0](1) + sides[k1](0)) / 2) * amp;
+    for (let i = 1; i < 8; i++) {
+      const a = a0 + (a1 - a0) * (i / 8);
+      pts.push([cx + Math.cos(a) * (r + o), cy + Math.sin(a) * (r + o)]);
+    }
+  };
+  const [r0, r1, r2, r3] = radii;
+  side(0, x0 + r0, y0, x1 - r1, y0, 0, 1);
+  corner(x1 - r1, y0 + r1, r1, -Math.PI / 2, 0, 0, 1);
+  side(1, x1, y0 + r1, x1, y1 - r2, -1, 0);
+  corner(x1 - r2, y1 - r2, r2, 0, Math.PI / 2, 1, 2);
+  side(2, x1 - r2, y1, x0 + r3, y1, 0, -1);
+  corner(x0 + r3, y1 - r3, r3, Math.PI / 2, Math.PI, 2, 3);
+  side(3, x0, y1 - r3, x0, y0 + r0, 1, 0);
+  corner(x0 + r0, y0 + r0, r0, Math.PI, Math.PI * 1.5, 3, 0);
+  const opening = new Path2D();
+  opening.moveTo(pts[0][0], pts[0][1]);
+  for (const [px, py] of pts) opening.lineTo(px, py);
+  opening.closePath();
+
+  // Film base between frame and carrier (where the opening is wider than the frame).
+  ctx.save();
+  ctx.clip(opening);
+  ctx.fillStyle = '#1b130e';
+  ctx.beginPath();
+  ctx.rect(0, 0, W, H);
+  ctx.rect(x0, y0, imgW, imgH);
+  ctx.fill('evenodd');
+  ctx.restore();
+
+  // Carrier, with a slightly soft edge (it sits a little out of focus).
+  const carrier = new Path2D();
+  carrier.rect(0, 0, W, H);
+  carrier.addPath(opening);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.9)';
+  ctx.shadowBlur = Math.max(1, short * 0.0012);
+  ctx.fillStyle = '#050505';
+  ctx.fill(carrier, 'evenodd');
+  ctx.restore();
+
+  // 3. Dust: specks on a negative print as light marks, plus the odd fibre.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, y0, imgW, imgH);
+  ctx.clip();
+  const specks = 6 + Math.floor(rand() * 8);
+  for (let i = 0; i < specks; i++) {
+    const cx = x0 + rand() * imgW, cy = y0 + rand() * imgH;
+    const r = short * (0.0004 + rand() * 0.0011);
+    ctx.fillStyle = `rgba(245,240,230,${0.45 + rand() * 0.4})`;
+    for (let j = 0; j < 3; j++) {
+      ctx.beginPath();
+      ctx.arc(cx + (rand() - 0.5) * r * 1.4, cy + (rand() - 0.5) * r * 1.4, r * (0.5 + rand() * 0.6), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  if (rand() < 0.7) {
+    const hx = x0 + rand() * imgW, hy = y0 + rand() * imgH, len = short * (0.03 + rand() * 0.05);
+    let a = rand() * Math.PI * 2;
+    ctx.strokeStyle = 'rgba(240,235,225,0.5)';
+    ctx.lineWidth = Math.max(0.6, short * 0.0004);
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    let px = hx, py = hy;
+    for (let i = 0; i < 12; i++) {
+      a += (rand() - 0.5) * 0.7;
+      px += Math.cos(a) * len / 12; py += Math.sin(a) * len / 12;
+      ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function roundRect(ctx, x, y, w, h, r) {

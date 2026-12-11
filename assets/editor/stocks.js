@@ -109,7 +109,7 @@ export const STOCKS = [
     chan: [[-0.06, 1], [-0.02, 1], [0.14, 0.94]],
     lift: [0.04, 0.034, 0.03], white: [0.98, 0.955, 0.9],
     shadow: [0.008, 0.002, -0.006], highlight: [0.026, 0.012, -0.03],
-    grain: { amount: 0.75, size: 1.1, colour: 0.5, rough: 0.6 },
+    grain: { amount: 0.75, size: 1.1, colour: 0.4, rough: 0.6 },
     halation: { amount: 0.18 },
   }),
 
@@ -130,7 +130,7 @@ export const STOCKS = [
     chan: [[0.02, 1], [0, 1], [-0.04, 1.02]],
     lift: [0.02, 0.028, 0.036],
     shadow: [-0.01, 0.004, 0.012], highlight: [0.012, 0.004, -0.004],
-    grain: { amount: 0.8, size: 1.15, colour: 0.5 },
+    grain: { amount: 0.8, size: 1.15, colour: 0.4 },
     halation: { amount: 1.0, threshold: 0.7, radius: 0.008 },
     bloom: { amount: 0.18 },
     wb: { temp: -0.12, tint: 0 },

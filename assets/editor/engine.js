@@ -47,6 +47,14 @@ vec3 develop(vec3 lin) { return lin * exp2(uExposure) * uWB; }
 
 const GLOW_FRAG = `#version 300 es
 ${COMMON}
+// Glow starts gently below the threshold instead of switching on at it, so
+// bright-but-not-blown areas (a white paw, a lit face) get a little too.
+float softKnee(float x, float t) {
+  float k = t * 0.5;
+  float a = x - (t - k);
+  if (a <= 0.0) return 0.0;
+  return a < 2.0 * k ? a * a / (4.0 * k) : a - k;
+}
 uniform ivec2 uSrcSize;
 uniform ivec2 uGlowSize;
 uniform vec2 uThresh;   // halation, bloom thresholds (linear)
@@ -62,8 +70,8 @@ void main() {
     for (int x = a.x; x < b.x; x += step.x) {
       vec3 c = develop(fetchSrc(min(ivec2(x, y), uSrcSize - 1)));
       float l = max(max(c.r, c.g), c.b);
-      hal += max(l - uThresh.x, 0.0);
-      blm += max(dot(c, vec3(0.2126, 0.7152, 0.0722)) - uThresh.y, 0.0);
+      hal += softKnee(l, uThresh.x);
+      blm += softKnee(dot(c, vec3(0.2126, 0.7152, 0.0722)), uThresh.y);
       n += 1.0;
     }
   }
@@ -133,10 +141,14 @@ float vnoise(vec2 x, uint seed) {
   float d = hash2(c + ivec2(0, 1), seed), e = hash2(c + ivec2(1, 1), seed);
   return (mix(mix(a, b, u.x), mix(d, e, u.x), u.y) - 0.5) * 2.0;
 }
+// Silver grain: clumps at the cell size with finer grains inside them.
 float grain(vec2 p, float cell, uint seed) {
   float g1 = vnoise(p / cell, seed);
-  float g2 = vnoise(p / (cell * 0.42) + 17.3, seed + 101u);
-  return mix(g1, g2, uGrainRough * 0.6) * 2.2;
+  float g2 = vnoise(p / (cell * 0.5) + 17.3, seed + 101u);
+  float g3 = vnoise(p / (cell * 2.3) + 41.7, seed + 211u);
+  // Clumping: fine grain is stronger where the coarse field is dense.
+  float g = mix(g1, g2, 0.25 + uGrainRough * 0.35) * (0.75 + 0.5 * abs(g3));
+  return g * 2.0;
 }
 
 float curve(float x, float kLo, float kHi, float pivot) {
@@ -192,13 +204,21 @@ void main() {
     vec2 p = (vec2(gp) + 0.5) * uFootprint;
     float cell = uGrainSize * uRefH / 1500.0;
     float atten = min(1.0, cell / uFootprint);
-    float gm = grain(p, cell, uSeed);
-    vec3 gc = vec3(grain(p, cell, uSeed + 7u), grain(p, cell, uSeed + 13u), grain(p, cell, uSeed + 29u));
-    vec3 g = mix(vec3(gm), gc, uGrainColour);
+    float mono = grain(p, cell, uSeed);
+    // Dye clouds: colour grain is softer and larger than the silver grain, and only
+    // shifts hue (zero mean across channels) so it doesn't read as pixel speckle.
+    float dc = cell * 1.9;
+    vec3 dye = vec3(vnoise(p / dc, uSeed + 7u), vnoise(p / dc + 3.1, uSeed + 13u), vnoise(p / dc + 7.7, uSeed + 29u));
+    dye -= (dye.r + dye.g + dye.b) / 3.0;
+    vec3 g = vec3(mono) * (1.0 - 0.35 * uGrainColour) + dye * uGrainColour * 1.3;
     float ly2 = clamp(dot(y, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    float mid = 4.0 * ly2 * (1.0 - ly2);
-    float w = mix(pow(mid, 0.7), pow(1.0 - ly2, 1.5) * 0.9 + mid * 0.3, uGrainShadows);
-    y += g * uGrainAmt * 0.045 * w * atten;
+    // Negative film: grain shows most in shadows and midtones and fades out in
+    // the highlights. Slide film (uGrainShadows high) keeps more in deep shadows.
+    float fadeHigh = 1.0 - smoothstep(0.5, 0.97, ly2);
+    float lift = mix(0.35 + 0.65 * smoothstep(0.0, 0.18, ly2), 1.0, uGrainShadows);
+    float w = fadeHigh * lift;
+    // Grain modulates density: lighter areas move less in absolute terms.
+    y += g * uGrainAmt * 0.05 * w * atten;
   }
 
   // Tiny dither against banding in smooth skies.

@@ -36,7 +36,11 @@ export async function decodeRaw(bytes, { half }) {
       outputColor: 1,
       halfSize: !!half,
       userQual: half ? 0 : 3,
-      highlight: 0,
+      // Blend clipped channels instead of clipping to flat white: gentler highlights.
+      highlight: 2,
+      // One median pass on the colour differences removes the sensor's red/green
+      // speckle in dark areas, which otherwise reads as digital noise under the grain.
+      medPasses: 1,
     });
     const meta = await lr.metadata().catch(() => ({}));
     const img = await lr.imageData();
