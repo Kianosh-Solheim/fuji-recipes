@@ -6,6 +6,7 @@ import {
 import { decode, decodeRaw, kindOf, fit, autoExposure } from './decode.js';
 import { FRAMES, frameMargins, drawFrame, composeInto } from './frame.js';
 import { VideoSession, isVideo } from './video.js';
+import { ERAS, suggest } from './suggest.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -239,12 +240,14 @@ const SLIDERS = {
   detail: [
     { key: 'sharpen', label: 'Sharpness', min: 0, max: 1, step: 0.01, fmt: pct0 },
     { key: 'clarity', label: 'Clarity', min: -1, max: 1, step: 0.01, fmt: pct },
+    { key: 'soften', label: 'Lens softness', min: 0, max: 1, step: 0.01, fmt: pct0 },
   ],
   grain: [
     { key: 'grain', label: 'Amount', min: 0, max: 2, step: 0.01, fmt: pct0 },
     { key: 'grainSize', label: 'Size', min: 0.5, max: 2.5, step: 0.01, fmt: (v) => `${v.toFixed(2)}×` },
     { key: 'grainColour', label: 'Colour grain', min: 0, max: 1, step: 0.01, fmt: pct0 },
     { key: 'grainRough', label: 'Roughness', min: -0.5, max: 0.5, step: 0.01, fmt: pct },
+    { key: 'shadowGrain', label: 'Shadow grain', min: 0, max: 2, step: 0.01, fmt: pct0 },
   ],
   glow: [
     { key: 'halation', label: 'Halation', min: 0, max: 1.5, step: 0.01, fmt: pct0 },
@@ -329,6 +332,7 @@ function syncAll() {
   pressed('#leakColours button', state.params.leakColour);
   pressed('#aspectList button', aspectKey(state.params.aspect));
   $('dateStamp').checked = !!state.params.dateStamp;
+  pressed('#eraList button', currentEra());
 }
 
 function segButtons(host, items, onPick) {
@@ -560,6 +564,34 @@ $('btnResetCrop').addEventListener('click', () => {
   box.addEventListener('pointercancel', end);
 })();
 
+// ---------------------------------------------------------------- suggested look
+function currentEra() {
+  return state.params.era || store('filmlab:era') || 'today';
+}
+function applySuggestion(eraId, { quiet = false } = {}) {
+  const ph = state.photo;
+  if (!ph?.small) return;
+  // RAW files: start from a gentle auto exposure, so night shots stay dark.
+  const baseExposure = ph.kind === 'raw'
+    ? Math.max(-1, Math.min(1, autoExposure(ph.previewImg, engine.baseline) * 0.6))
+    : 0;
+  const keep = pick(state.params, ['crop', 'angle', 'aspect', 'variation']);
+  const res = suggest(ph.small, eraId, {
+    baseline: ph.kind === 'raw' ? engine.baseline : 0, baseExposure, keep,
+  });
+  state.params = res.params;
+  $('suggestReason').textContent = res.reason;
+  if (!quiet) { syncAll(); requestRender(); scheduleThumbs(); commit(); }
+}
+function buildEras() {
+  segButtons($('eraList'), ERAS.map((e) => [e.id, e.label]), (id) => {
+    store('filmlab:era', id);
+    if (state.photo) applySuggestion(id);
+    else { state.params.era = id; syncAll(); }
+  });
+  $('btnSuggest').addEventListener('click', () => applySuggestion(currentEra()));
+}
+
 // ---------------------------------------------------------------- photos
 function previewEdge() {
   const screen = Math.max(window.screen.width, window.screen.height) * Math.min(2, window.devicePixelRatio || 1);
@@ -602,14 +634,16 @@ async function openPhoto(item, { keepLibrary = false } = {}) {
     const date = decoded.meta?.date || (item.mtime ? new Date(item.mtime) : item.file?.lastModified ? new Date(item.file.lastModified) : null);
     state.photo = {
       ...item, bytes, kind, decoded: kind === 'raw' ? null : decoded, refH,
-      meta: decoded.meta || {}, previewImg: preview, date, full: null,
+      meta: decoded.meta || {}, previewImg: preview, small, date, full: null,
     };
     const saved = await loadEdit(item);
-    state.params = saved || defaultParams(state.params.stock);
-    if (!saved && kind === 'raw') {
-      // First open: nudge exposure towards a normal brightness, gently, so night shots stay dark.
-      const ev = autoExposure(preview, engine.baseline);
-      state.params.exposure = Math.round(Math.max(-1, Math.min(1, ev * 0.6)) * 20) / 20;
+    if (saved) {
+      state.params = saved;
+      $('suggestReason').textContent = '';
+    } else {
+      // First open: start from a look suggested for this photo and the chosen era.
+      state.params = defaultParams(state.params.stock);
+      applySuggestion(currentEra(), { quiet: true });
     }
     resetHistory();
 
@@ -1358,6 +1392,7 @@ async function openVideo(item) {
 // ---------------------------------------------------------------- start
 async function start() {
   buildStocks();
+  buildEras();
   buildSliders();
   syncAll();
   resetHistory();

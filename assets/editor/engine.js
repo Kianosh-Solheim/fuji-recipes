@@ -125,6 +125,8 @@ uniform sampler2D uClar;
 uniform float uHalAmt, uBloomAmt;
 uniform float uHalThresh;     // halation threshold in this source's light scale
 uniform float uSharpen, uClarity;
+uniform float uSoften;        // lens + scan softness, 0..1
+uniform float uShadowGrain;   // extra grain and mottling in underexposed areas
 uniform float uVignette, uAspect;
 uniform float uLeak;
 uniform vec2 uLeakA, uLeakB;  // leak centres in output uv
@@ -200,6 +202,20 @@ void main() {
 
   vec3 raw = sampleSrc(P);
 
+  // Softness: consumer lenses and lab scans don't resolve the finest detail.
+  // The radius is set in full-resolution pixels, so preview and export agree.
+  if (uSoften > 0.0) {
+    float rs = (0.5 + uSoften * 1.6) * uRefH / 3000.0 / uFootprint;
+    if (rs > 0.25) {
+      vec3 acc = raw * 0.2;
+      for (int i = 0; i < 8; i++) {
+        float a = float(i) * 0.7853982;
+        acc += sampleSrc(P + uRot * vec2(cos(a), sin(a)) * rs) * 0.1;
+      }
+      raw = mix(raw, acc, clamp(uSoften * 1.2, 0.0, 1.0));
+    }
+  }
+
   // Sharpening (unsharp mask, in light).
   if (uSharpen > 0.0) {
     vec2 dx = uRot * vec2(1.0, 0.0), dy = uRot * vec2(0.0, 1.0);
@@ -218,6 +234,8 @@ void main() {
   }
 
   vec3 lin = develop(raw);
+  // Scene exposure in stops from mid grey, for exposure-dependent grain.
+  float eScene = log2(max(dot(lin, vec3(0.2126, 0.7152, 0.0722)), 1e-5) / 0.18);
 
   // Vignette, in light (in the frame, so it follows the crop).
   vec2 d = (uv - 0.5) * vec2(uAspect, 1.0);
@@ -239,7 +257,7 @@ void main() {
   // outside bright edges, visible only where the surroundings are dark; the bright
   // area itself stays sharp and untouched.
   float selfL = max(max(lin.r, lin.g), lin.b);
-  float dark = 1.0 - smoothstep(0.08 * uHalThresh, 0.6 * uHalThresh, selfL);
+  float dark = 1.0 - smoothstep(0.12 * uHalThresh, 0.9 * uHalThresh, selfL);
   float h = texture(uHal, suv).r;
   h = h / max(1.0 - h, 0.05);
   lin += vec3(1.0, 0.24, 0.05) * h * uHalAmt * 0.7 * dark;
@@ -284,8 +302,14 @@ void main() {
     // Negative film: grain shows most in shadows and midtones and fades out in
     // the highlights. Slide film (uGrainShadows high) keeps more in deep shadows.
     float fadeHigh = 1.0 - smoothstep(0.5, 0.97, ly2);
-    float lift = mix(0.35 + 0.65 * smoothstep(0.0, 0.18, ly2), 1.0, uGrainShadows);
-    y += g * uGrainAmt * 0.05 * fadeHigh * lift * atten;
+    float lift = mix(0.6 + 0.4 * smoothstep(0.0, 0.12, ly2), 1.0, uGrainShadows);
+    // Underexposed areas (thin negative) are grainier and mottled with colour.
+    float under = smoothstep(-1.0, -4.5, eScene) * uShadowGrain;
+    float boost = 1.0 + 1.4 * under;
+    vec3 mot = vec3(vnoise(p / (cell * 14.0), uSeed + 41u), vnoise(p / (cell * 14.0) + 5.3, uSeed + 43u), vnoise(p / (cell * 14.0) + 9.1, uSeed + 47u));
+    mot -= (mot.r + mot.g + mot.b) / 3.0;
+    y += g * uGrainAmt * 0.05 * fadeHigh * lift * boost * atten;
+    y += mot * under * uGrainAmt * 0.03 * min(1.0, cell * 14.0 / uFootprint);
   }
 
   // Tiny dither against banding in smooth skies.
@@ -508,7 +532,7 @@ export class FilmEngine {
     gl.uniform2i(g.u.uGlowSize, gw, gh);
     // JPEG/video white expands to about 4.0 in light (see fetchSrc), so only
     // near-white areas should glow: raise the thresholds to match.
-    const tk = src.kind === 'linear16' ? 1 : 2.6;
+    const tk = src.kind === 'linear16' ? 1 : 2.0;
     gl.uniform2f(g.u.uThresh, r.halation.threshold * tk, r.bloom.threshold * tk);
     gl.uniform1f(g.u.uExposure, r.exposure + (src.kind === 'linear16' ? this.baseline : 0));
     gl.uniform3fv(g.u.uWB, wbMultipliers(r.temp, r.tint));
@@ -569,9 +593,11 @@ export class FilmEngine {
     gl.uniform1f(u.uExposure, r.exposure + (src.kind === 'linear16' ? this.baseline : 0));
     gl.uniform3fv(u.uWB, wbMultipliers(r.temp, r.tint));
     gl.uniform1f(u.uHalAmt, glow.off ? 0 : r.halation.amount);
-    gl.uniform1f(u.uHalThresh, r.halation.threshold * (src.kind === 'linear16' ? 1 : 2.6));
+    gl.uniform1f(u.uHalThresh, r.halation.threshold * (src.kind === 'linear16' ? 1 : 2.0));
     gl.uniform1f(u.uBloomAmt, glow.off ? 0 : r.bloom.amount);
     gl.uniform1f(u.uSharpen, r.sharpen);
+    gl.uniform1f(u.uSoften, r.soften);
+    gl.uniform1f(u.uShadowGrain, r.shadowGrain);
     gl.uniform1f(u.uClarity, glow.off ? 0 : r.clarity);
     gl.uniform1f(u.uVignette, r.vignette);
     gl.uniform1f(u.uAspect, opts.outW / opts.outH);
@@ -653,7 +679,7 @@ export class FilmEngine {
     const cropO = geo.cropOrigin;
     const corners = [[rect.x, rect.y], [rect.x + rect.w, rect.y], [rect.x, rect.y + rect.h], [rect.x + rect.w, rect.y + rect.h]]
       .map(([x, y]) => geo.map(cropO[0] + x, cropO[1] + y));
-    const pad = 4;
+    const pad = 8;
     const x0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[0]))) - pad);
     const y0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[1]))) - pad);
     const x1 = Math.min(S[0], Math.ceil(Math.max(...corners.map((c) => c[0]))) + pad);

@@ -113,6 +113,16 @@ export const STOCKS = [
     halation: { amount: 0.18 },
   }),
 
+  stock('disposable', 'Disposable 400', 'Colour negative', 400, '2000s single-use camera: punchy, green-leaning shadows, harsh highlights, plastic lens.', {
+    sat: 1.12, k: [0.66, 0.7], pivot: 0.38,
+    mix: [[1.04, -0.02, -0.02], [-0.03, 1.07, -0.04], [-0.03, 0.03, 0.98]],
+    chan: [[0.02, 1.02], [-0.05, 1], [0.03, 1.04]],
+    lift: [0.02, 0.03, 0.03], white: [0.99, 0.99, 0.96],
+    shadow: [-0.012, 0.016, 0.006], highlight: [0.01, 0.008, -0.01],
+    grain: { amount: 0.8, size: 1.15, colour: 0.45, rough: 0.6 },
+    halation: { amount: 0.15 },
+  }),
+
   // ---- Cinema ----
   stock('vision500t', 'Vision3 500T', 'Cinema', 500, 'Modern cinema negative: low contrast, rich shadows, gentle halation.', {
     sat: 0.94, k: [0.46, 0.5], pivot: 0.3,
@@ -316,10 +326,10 @@ export function defaultParams(stockId = 'portra400') {
     contrast: 0, highlights: 0, shadows: 0, saturation: 0, fade: 0,
     ...stockDefaults(stockId),
     grainSize: 1, grainRough: 0, glowThreshold: 0,
-    sharpen: 0, clarity: 0,
+    sharpen: 0, clarity: 0, soften: 0, shadowGrain: 1,
     vignette: 0, dust: 0, frame: 'none', bwFilter: 'none',
     leak: 0, leakPos: 0.12, leakSize: 0.5, leakColour: 'amber',
-    dateStamp: false, variation: 0,
+    dateStamp: false, variation: 0, era: null,
     crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, aspect: 'free',
     touched: [],
   };
@@ -427,6 +437,8 @@ export function resolve(params) {
     },
     vignette: params.vignette,
     sharpen: params.sharpen || 0,
+    soften: params.soften || 0,
+    shadowGrain: params.shadowGrain ?? 1,
     clarity: params.clarity || 0,
     leak: {
       amount: params.leak || 0,

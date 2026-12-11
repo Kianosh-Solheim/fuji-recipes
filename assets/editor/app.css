@@ -249,6 +249,9 @@ input[type="range"] { width: 100%; accent-color: var(--accent); height: 22px; ma
 }
 .seg button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .group { margin-top: 8px; }
+.group.suggest { margin: 0 0 6px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.group.suggest h3 { margin-top: 2px; }
+.group.suggest .note { margin: 8px 0 0; min-height: 1.4em; color: var(--text); opacity: .8; }
 .check { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 13.5px; cursor: pointer; }
 .check input { accent-color: var(--accent); width: 18px; height: 18px; }
 .check small { color: var(--muted); }

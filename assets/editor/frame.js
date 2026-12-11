@@ -355,19 +355,43 @@ function drawDateStamp(ctx, x0, y0, imgW, imgH, date, seed) {
   const core = tinted('rgb(255,170,70)');
   const px = x0 + imgW - short * (0.05 + rand() * 0.03) - totalW - pad;
   const py = y0 + imgH - short * (0.045 + rand() * 0.03) - h - pad;
-  ctx.save();
-  ctx.translate(px + off.width / 2, py + off.height / 2);
-  ctx.rotate((rand() - 0.5) * 0.012);
-  ctx.translate(-off.width / 2, -off.height / 2);
-  // 'screen' adds light, so the stamp all but disappears on bright areas, like a real exposure.
-  ctx.globalCompositeOperation = 'screen';
-  ctx.globalAlpha = 0.55 + rand() * 0.2;
-  ctx.filter = `blur(${(h * (0.22 + rand() * 0.12)).toFixed(1)}px)`;
-  ctx.drawImage(bloom, 0, 0);
-  ctx.globalAlpha = 0.8 + rand() * 0.15;
-  ctx.filter = `blur(${(h * (0.025 + rand() * 0.03)).toFixed(2)}px)`;
-  ctx.drawImage(core, 0, 0);
-  ctx.restore();
+
+  // Draw the stamp's light (bloom + core) on black, in a layer covering its area.
+  const bx = Math.max(0, Math.floor(px)), by = Math.max(0, Math.floor(py));
+  const bw = Math.min(ctx.canvas.width - bx, Math.ceil(off.width + 2)), bh = Math.min(ctx.canvas.height - by, Math.ceil(off.height + 2));
+  if (bw <= 0 || bh <= 0) return;
+  const layer = document.createElement('canvas');
+  layer.width = bw; layer.height = bh;
+  const l = layer.getContext('2d');
+  l.fillStyle = '#000';
+  l.fillRect(0, 0, bw, bh);
+  l.translate(px - bx + off.width / 2, py - by + off.height / 2);
+  l.rotate((rand() - 0.5) * 0.012);
+  l.translate(-off.width / 2, -off.height / 2);
+  l.globalCompositeOperation = 'lighter';
+  l.globalAlpha = 0.55 + rand() * 0.2;
+  l.filter = `blur(${(h * (0.22 + rand() * 0.12)).toFixed(1)}px)`;
+  l.drawImage(bloom, 0, 0);
+  l.globalAlpha = 0.8 + rand() * 0.15;
+  l.filter = `blur(${(h * (0.025 + rand() * 0.03)).toFixed(2)}px)`;
+  l.drawImage(core, 0, 0);
+
+  // The LEDs expose the film: on a dark area that light is most of what the
+  // negative records, so the stamp glows strongly; on a bright area it barely
+  // adds anything. Blend pixel by pixel according to what is underneath.
+  const bg = ctx.getImageData(bx, by, bw, bh);
+  const st = l.getImageData(0, 0, bw, bh).data;
+  const d = bg.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const s0 = st[i], s1 = st[i + 1], s2 = st[i + 2];
+    if (s0 + s1 + s2 === 0) continue;
+    const L = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+    const vis = Math.pow(1 - L, 1.6) * 1.15 + 0.04;
+    d[i] = Math.min(255, d[i] + s0 * vis);
+    d[i + 1] = Math.min(255, d[i + 1] + s1 * vis);
+    d[i + 2] = Math.min(255, d[i + 2] + s2 * vis);
+  }
+  ctx.putImageData(bg, bx, by);
 }
 
 function roundRect(ctx, x, y, w, h, r) {
