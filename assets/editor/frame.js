@@ -208,31 +208,47 @@ function drawDust(ctx, x0, y0, imgW, imgH, amount, seed, dark) {
   const clusters = [];
   const nc = 1 + Math.floor(rand() * 4);
   for (let i = 0; i < nc; i++) clusters.push({ x: rand(), y: rand(), s: 0.05 + rand() * 0.18 });
-  const count = Math.round((amount * amount * 70 + amount * 8) * areaK);
-  for (let i = 0; i < count; i++) {
-    let fx, fy;
+  const place = () => {
     if (rand() < 0.55) {
       const c = clusters[Math.floor(rand() * clusters.length)];
-      fx = c.x + gauss(rand) * c.s; fy = c.y + gauss(rand) * c.s * 0.8;
-    } else { fx = rand(); fy = rand(); }
+      return [c.x + gauss(rand) * c.s, c.y + gauss(rand) * c.s * 0.8];
+    }
+    return [rand(), rand()];
+  };
+  const px1 = Math.max(0.5, short / 3000);             // about one pixel at full size
+  const fill = (alpha) => `rgba(${ink[0]},${ink[1]},${ink[2]},${alpha.toFixed(3)})`;
+
+  // 1. Pin-points: the bulk. Tiny, sharp, one or two pixels.
+  const points = Math.round((amount * amount * 90 + amount * 10) * areaK);
+  for (let i = 0; i < points; i++) {
+    const [fx, fy] = place();
+    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) continue;
+    const r = px1 * (0.5 + Math.pow(rand(), 3) * 1.5);
+    ctx.fillStyle = fill(0.35 + rand() * 0.6);
+    ctx.fillRect(x0 + fx * imgW - r, y0 + fy * imgH - r, r * 2, r * 2 * (0.6 + rand() * 0.8));
+  }
+
+  // 2. Flecks: fewer, irregular and often elongated, some out of focus.
+  const flecks = Math.round((amount * amount * 14 + amount * 3) * areaK);
+  for (let i = 0; i < flecks; i++) {
+    const [fx, fy] = place();
     if (fx < 0 || fx > 1 || fy < 0 || fy > 1) continue;
     const cx = x0 + fx * imgW, cy = y0 + fy * imgH;
-    // Long-tailed sizes: mostly specks, now and then a real fleck.
-    const r = short * Math.min(0.006, 0.00028 / Math.pow(Math.max(0.02, rand()), 0.7));
-    const sharp = rand();                               // 0 = out of focus, 1 = crisp
-    const alpha = (0.35 + rand() * 0.55) * (0.55 + sharp * 0.45);
-    const n = 6 + Math.floor(rand() * 5);
+    const r = short * Math.min(0.005, 0.0006 / Math.pow(Math.max(0.03, rand()), 0.6));
+    const stretch = 0.25 + rand() * 0.75;                // 0.25 = sliver, 1 = roundish
+    const rot = rand() * Math.PI * 2;
+    const n = 7 + Math.floor(rand() * 7);
     const shape = new Path2D();
-    const rot = rand() * Math.PI * 2, stretch = 0.6 + rand() * 0.8;
     for (let k = 0; k <= n; k++) {
       const a = (k / n) * Math.PI * 2;
-      const rr = r * (0.6 + rand() * 0.6);
-      const px = Math.cos(a) * rr * stretch, py = Math.sin(a) * rr;
-      const X = cx + px * Math.cos(rot) - py * Math.sin(rot), Y = cy + px * Math.sin(rot) + py * Math.cos(rot);
+      const rr = r * (0.45 + rand() * 0.75);            // jagged outline
+      const ex = Math.cos(a) * rr, ey = Math.sin(a) * rr * stretch;
+      const X = cx + ex * Math.cos(rot) - ey * Math.sin(rot), Y = cy + ex * Math.sin(rot) + ey * Math.cos(rot);
       if (k) shape.lineTo(X, Y); else shape.moveTo(X, Y);
     }
-    ctx.filter = sharp < 0.5 ? `blur(${(r * (1.2 - sharp * 2)).toFixed(2)}px)` : 'none';
-    ctx.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},${alpha.toFixed(3)})`;
+    const sharp = rand();
+    ctx.filter = sharp < 0.45 ? `blur(${(r * (0.9 - sharp * 1.6)).toFixed(2)}px)` : 'none';
+    ctx.fillStyle = fill((0.4 + rand() * 0.5) * (0.6 + sharp * 0.4));
     ctx.fill(shape);
   }
   ctx.filter = 'none';
@@ -240,7 +256,7 @@ function drawDust(ctx, x0, y0, imgW, imgH, amount, seed, dark) {
   // Fibres: tapered, curving, sometimes soft. Not on every photo.
   const fibres = Math.floor(amount * (0.5 + rand() * 2.5) * areaK + (rand() < amount ? 1 : 0));
   for (let h = 0; h < fibres; h++) {
-    const len = short * (0.02 + Math.pow(rand(), 2) * 0.12);
+    const len = short * (0.008 + Math.pow(rand(), 2.5) * 0.12);   // mostly short bits, the odd long hair
     let px = x0 + rand() * imgW, py = y0 + rand() * imgH;
     let a = rand() * Math.PI * 2;
     const bend = (rand() - 0.5) * 0.5;

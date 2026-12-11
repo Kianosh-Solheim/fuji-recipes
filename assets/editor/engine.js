@@ -123,6 +123,7 @@ uniform sampler2D uHal;
 uniform sampler2D uBloom;
 uniform sampler2D uClar;
 uniform float uHalAmt, uBloomAmt;
+uniform float uHalThresh;     // halation threshold in this source's light scale
 uniform float uSharpen, uClarity;
 uniform float uVignette, uAspect;
 uniform float uLeak;
@@ -233,13 +234,19 @@ void main() {
     lin += core * g * uLeak * uLeak * 1.1;
   }
 
-  // Halation: light scattered back from the film base, picked up mostly by the red layer.
+  // Halation: light that passed through the film, reflected off the base and came
+  // back through the red-sensitive layer. It shows as a narrow red-orange rim just
+  // outside bright edges, visible only where the surroundings are dark; the bright
+  // area itself stays sharp and untouched.
+  float selfL = max(max(lin.r, lin.g), lin.b);
+  float dark = 1.0 - smoothstep(0.08 * uHalThresh, 0.6 * uHalThresh, selfL);
   float h = texture(uHal, suv).r;
-  h = h / max(1.0 - h, 0.02);
-  lin += vec3(1.0, 0.22, 0.04) * h * uHalAmt * 1.4;
+  h = h / max(1.0 - h, 0.05);
+  lin += vec3(1.0, 0.24, 0.05) * h * uHalAmt * 0.7 * dark;
+  // Bloom: a faint, wide haze from the lens and the scan; also kept off the highlights.
   float bl = texture(uBloom, suv).g;
-  bl = bl / max(1.0 - bl, 0.02);
-  lin += vec3(1.0, 0.92, 0.85) * bl * uBloomAmt * 0.6;
+  bl = bl / max(1.0 - bl, 0.05);
+  lin += vec3(1.0, 0.9, 0.8) * bl * uBloomAmt * 0.35 * mix(1.0, dark, 0.7);
 
   vec3 y;
   if (uBW) {
@@ -562,6 +569,7 @@ export class FilmEngine {
     gl.uniform1f(u.uExposure, r.exposure + (src.kind === 'linear16' ? this.baseline : 0));
     gl.uniform3fv(u.uWB, wbMultipliers(r.temp, r.tint));
     gl.uniform1f(u.uHalAmt, glow.off ? 0 : r.halation.amount);
+    gl.uniform1f(u.uHalThresh, r.halation.threshold * (src.kind === 'linear16' ? 1 : 2.6));
     gl.uniform1f(u.uBloomAmt, glow.off ? 0 : r.bloom.amount);
     gl.uniform1f(u.uSharpen, r.sharpen);
     gl.uniform1f(u.uClarity, glow.off ? 0 : r.clarity);
