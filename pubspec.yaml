@@ -14,6 +14,10 @@ dependencies:
   path_provider: ^2.1.4
   shared_preferences: ^2.3.2
   file_picker: ^13.4.1
+  webview_flutter: ^4.10.0
+  url_launcher: ^6.3.1
+  permission_handler: ^11.3.1
+  gal: ^2.3.0
 
 dev_dependencies:
   flutter_test:
@@ -24,3 +28,6 @@ flutter:
   uses-material-design: true
   assets:
     - assets/recipes/
+    - assets/editor/
+    - assets/editor/vendor/libraw/
+    - assets/editor/vendor/libheif/

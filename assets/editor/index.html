@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Film Lab</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="bar">
+  <button id="btnLibrary" class="btn ghost" hidden aria-controls="library">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z"/></svg>
+    <span>Library</span>
+  </button>
+  <div class="title">
+    <span class="brand">Film&nbsp;Lab</span>
+    <span id="fileName" class="file"></span>
+    <span id="fileMeta" class="meta"></span>
+  </div>
+  <div class="actions">
+    <label class="btn ghost" id="btnOpenLocal" title="Open a photo from this device">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6l2 2h10v10H3z"/></svg>
+      <span>Open</span>
+      <input id="fileInput" type="file" hidden
+        accept="image/*,.raf,.dng,.cr2,.cr3,.nef,.nrw,.arw,.orf,.rw2,.pef,.srw,.heic,.heif,.hif,.3fr,.iiq">
+    </label>
+    <button id="btnCompare" class="btn ghost" disabled title="Hold to see it without film (or press C)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M5 5h5v14H5zM14 5h5v14h-5z" fill="none"/></svg>
+      <span>Compare</span>
+    </button>
+    <button id="btnExport" class="btn primary" disabled>Export</button>
+  </div>
+</header>
+
+<main>
+  <aside id="library" class="library" hidden>
+    <div class="lib-head">
+      <nav id="crumbs" class="crumbs"></nav>
+      <button id="btnLibClose" class="btn ghost small only-mobile">Close</button>
+    </div>
+    <div id="libGrid" class="lib-grid"></div>
+    <p id="libNote" class="note"></p>
+  </aside>
+
+  <section id="viewer" class="viewer">
+    <canvas id="view"></canvas>
+    <div id="empty" class="empty">
+      <div class="reel" aria-hidden="true"></div>
+      <h1>Develop a photo</h1>
+      <p id="emptyHint">Open a RAW, HEIC or JPEG file to begin.</p>
+    </div>
+    <div id="compareTag" class="tag" hidden>Without film</div>
+    <div id="busy" class="busy" hidden><div class="spinner"></div><span id="busyText"></span></div>
+  </section>
+
+  <aside id="panel" class="panel">
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="film" aria-selected="true">Film</button>
+      <button role="tab" data-tab="light">Light</button>
+      <button role="tab" data-tab="grain">Grain</button>
+      <button role="tab" data-tab="glow">Glow</button>
+      <button role="tab" data-tab="frame">Frame</button>
+    </nav>
+    <div class="tab-body">
+      <section data-pane="film">
+        <div id="stockList"></div>
+        <div class="group" id="recipeGroup" hidden>
+          <h3>Your recipes</h3>
+          <div id="recipeList" class="chips"></div>
+        </div>
+        <div class="group">
+          <h3>Saved looks</h3>
+          <div id="presetList" class="chips"></div>
+          <div class="row">
+            <input id="presetName" type="text" placeholder="Name this look" maxlength="40">
+            <button id="btnSavePreset" class="btn small">Save</button>
+          </div>
+        </div>
+      </section>
+      <section data-pane="light" hidden>
+        <div id="lightSliders"></div>
+        <div class="row"><button id="btnAuto" class="btn small">Auto exposure</button><button id="btnResetLight" class="btn ghost small">Reset</button></div>
+        <div id="bwGroup" class="group" hidden>
+          <h3>Contrast filter</h3>
+          <div id="bwFilters" class="seg"></div>
+        </div>
+      </section>
+      <section data-pane="grain" hidden>
+        <div id="grainSliders"></div>
+        <p class="note">Grain is sized to the full-resolution photo. Small previews soften it, as a real print would at that size.</p>
+      </section>
+      <section data-pane="glow" hidden>
+        <div id="glowSliders"></div>
+        <p class="note">Halation is the red glow film gets around bright lights. Bloom is a softer, wider haze.</p>
+      </section>
+      <section data-pane="frame" hidden>
+        <div id="frameList" class="seg wrap"></div>
+        <div id="frameSliders"></div>
+      </section>
+    </div>
+  </aside>
+</main>
+
+<dialog id="exportDialog">
+  <form method="dialog" class="export">
+    <h2>Export</h2>
+    <label>Size
+      <select id="exSize">
+        <option value="0">Full resolution</option>
+        <option value="4096">4096 px long edge</option>
+        <option value="2048" selected>2048 px long edge</option>
+        <option value="1080">1080 px long edge</option>
+      </select>
+    </label>
+    <label>JPEG quality <output id="exQOut">92</output>
+      <input id="exQuality" type="range" min="60" max="100" value="92">
+    </label>
+    <div class="progress" hidden><div id="exBar"></div></div>
+    <p id="exStatus" class="note"></p>
+    <div class="row end">
+      <button value="cancel" class="btn ghost">Close</button>
+      <button id="btnDownload" type="button" class="btn">Download</button>
+      <button id="btnSaveHost" type="button" class="btn primary" hidden>Save to phone</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

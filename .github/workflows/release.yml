@@ -1,12 +1,14 @@
 # Builds the APK and the Flatpak on GitHub.
-# - Pull requests: run the tests only.
-# - Every push to main (or a manual run): builds both and publishes a GitHub Release
+# - Pull requests: run the tests and build the APK.
+# - Pushes to claude/** branches: build both, no release.
+# - Every push to main (or a manual run on main): builds both and publishes a GitHub Release
 #   tagged v<pubspec version>.<run number>, so Obtainium sees each build as an update.
 name: Build and release
 
 on:
   push:
-    branches: [main]
+    # claude/** branches build the APK and Flatpak too, but only main publishes a release.
+    branches: [main, 'claude/**']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -27,9 +29,9 @@ jobs:
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
 
+  # Also runs on pull requests, so a change that breaks the Android build shows up before merging.
   android:
     needs: test
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +45,8 @@ jobs:
           cache: true
       - name: Add platform folders if missing
         run: '[ -d android ] || flutter create --platforms=android --org no.solheim .'
+      - name: Add Film Lab permissions to the Android manifest
+        run: bash tool/patch_android.sh
       - run: flutter build apk --release --build-name=0.1.${{ github.run_number }} --build-number=${{ github.run_number }}
       - run: cp build/app/outputs/flutter-apk/app-release.apk fuji-recipes.apk
       - uses: actions/upload-artifact@v4
@@ -91,7 +95,7 @@ jobs:
 
   release:
     needs: [android, flatpak]
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

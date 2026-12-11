@@ -52,6 +52,33 @@ By default recipes live in the app's private folder, which Syncthing can't reach
 <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 ```
 
+## Film Lab (photo editor)
+
+The **Film Lab** tab develops photos to look like film. It opens Fujifilm RAF and other RAW files (DNG, CR3, NEF, ARW …), HEIC/HEIF and JPEG.
+
+- **Film stocks:** colour negative, cinema, slide and black-and-white looks, plus the Fujifilm simulations. Your recipes appear under *Your recipes*: tapping one applies its film simulation, grain, WB shift, highlights, shadows and colour.
+- **Grain** sized to the full-resolution photo, stronger in the midtones like real film.
+- **Halation and bloom:** the red glow around bright lights, and a softer haze.
+- **Frames:** scan edge, print border or a 35mm strip with sprocket holes.
+- Light controls, saved looks, and edits remembered per photo. Original files are never changed.
+- **Export** at full resolution or smaller. On Android exports go to the gallery album *Film Lab*; on Linux to `~/Pictures/Film Lab` (changeable).
+
+### How it runs
+
+The editor is a web page (`assets/editor`, WebGL) served by a small web server inside the app:
+
+- **Android:** it opens in the app itself. Allow *All files access* when asked, since RAW files aren't in Android's photo library.
+- **On your computer:** turn on *Share on Wi-Fi* in Film Lab settings (the tune icon) and open the link shown, e.g. `http://192.168.1.23:8765/?k=ab3xyz`, in Firefox. You browse the phone's photos and save exports back to the phone, or open and download files on the computer. Keep the Film Lab screen open on the phone while you work.
+- **Linux app:** *Open editor* opens it in your browser.
+
+The `k=` key in the link stops other devices on the network from browsing your photos. Sharing is off by default; when it's off the server only answers on the device itself.
+
+RAW decoding uses [LibRaw](https://www.libraw.org/) compiled to WebAssembly ([libraw-wasm](https://github.com/ybouane/LibRaw-Wasm)), and HEIC decoding uses [libheif-js](https://github.com/catdad-experiments/libheif-js). Both are bundled in `assets/editor/vendor`.
+
+To work on the editor without the app: `node tool/dev_server.mjs ~/Pictures` and open http://localhost:8765/.
+
+The Android build adds INTERNET, MANAGE_EXTERNAL_STORAGE and cleartext http to the generated manifest with `tool/patch_android.sh` (run in CI after `flutter create`). If you build locally, run it once after `flutter create`.
+
 ## Recipe file format
 
 ```yaml

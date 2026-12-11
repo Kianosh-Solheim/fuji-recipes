@@ -12,6 +12,8 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
+  # Film Lab serves its editor to your browser (and, if you allow it, to other computers on the Wi-Fi).
+  - --share=network
   # Recipe folder can live anywhere in your home, e.g. a Syncthing or Obsidian folder.
   - --filesystem=home
   # Lets the folder chooser open through the desktop's file dialog.
