@@ -22,7 +22,7 @@ const TYPES = {
   '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json',
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
 };
-const PHOTO = /\.(raf|dng|cr2|cr3|nef|nrw|arw|orf|rw2|pef|srw|heic|heif|hif|jpe?g|png|webp|tiff?)$/i;
+const PHOTO = /\.(raf|dng|cr2|cr3|nef|nrw|arw|orf|rw2|pef|srw|heic|heif|hif|jpe?g|png|webp|tiff?|mov|mp4|m4v)$/i;
 
 function safe(rel) {
   const p = path.resolve(root, rel || '');

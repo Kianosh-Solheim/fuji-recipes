@@ -25,7 +25,7 @@ async function libraw() {
 
 // Develops a RAW file to linear 16-bit RGB with the camera's white balance.
 // half: decode at half size (much faster; used for the preview).
-export async function decodeRaw(bytes, { half }) {
+export async function decodeRaw(bytes, { half, fast }) {
   const lr = await libraw();
   try {
     await lr.open(new Uint8Array(bytes), {
@@ -35,7 +35,8 @@ export async function decodeRaw(bytes, { half }) {
       gamm: [1, 1],
       outputColor: 1,
       halfSize: !!half,
-      userQual: half ? 0 : 3,
+      // Quality 3 runs three X-Trans/AHD passes; 2 runs one (about 3x faster on X-Trans).
+      userQual: half ? 0 : fast ? 2 : 3,
       // Blend clipped channels instead of clipping to flat white: gentler highlights.
       highlight: 2,
       // One median pass on the colour differences removes the sensor's red/green
@@ -72,6 +73,7 @@ function summarise(m) {
     shutter,
     aperture: m.aperture ? `f/${+m.aperture.toFixed(1)}` : '',
     focal: m.focal_len ? `${Math.round(m.focal_len)}mm` : '',
+    date: m.timestamp instanceof Date && !isNaN(m.timestamp) && m.timestamp.getFullYear() > 1990 ? m.timestamp : null,
   };
 }
 

@@ -316,7 +316,11 @@ export function defaultParams(stockId = 'portra400') {
     contrast: 0, highlights: 0, shadows: 0, saturation: 0, fade: 0,
     ...stockDefaults(stockId),
     grainSize: 1, grainRough: 0, glowThreshold: 0,
+    sharpen: 0, clarity: 0,
     vignette: 0, dust: 0, frame: 'none', bwFilter: 'none',
+    leak: 0, leakPos: 0.12, leakSize: 0.5, leakColour: 'amber',
+    dateStamp: false,
+    crop: { x: 0, y: 0, w: 1, h: 1 }, angle: 0, aspect: 'free',
     touched: [],
   };
 }
@@ -354,6 +358,17 @@ export function paramsFromRecipe(settings, current) {
   p.highlights = clamp(parseNum(settings.highlights) || 0, -2, 4);
   p.shadows = clamp(parseNum(settings.shadows) || 0, -2, 4);
   p.saturation = clamp((parseNum(settings.colour) || 0) * 0.08, -1, 1);
+  // Camera sharpness -4..+4 and clarity -5..+5.
+  const sh = parseNum(settings.sharpness);
+  if (sh != null) p.sharpen = clamp(0.3 + sh * 0.075, 0, 1);
+  const cl = parseNum(settings.clarity);
+  if (cl != null) p.clarity = clamp(cl * 0.12, -1, 1);
+  // Geometry and finishing touches belong to the photo, not the recipe.
+  if (current) {
+    for (const k of ['crop', 'angle', 'aspect', 'dust', 'dateStamp', 'exposure']) {
+      if (current[k] !== undefined) p[k] = current[k];
+    }
+  }
   return p;
 }
 
@@ -411,5 +426,13 @@ export function resolve(params) {
       threshold: s.halation.threshold * 0.6 * Math.pow(2, params.glowThreshold),
     },
     vignette: params.vignette,
+    sharpen: params.sharpen || 0,
+    clarity: params.clarity || 0,
+    leak: {
+      amount: params.leak || 0,
+      position: params.leakPos ?? 0.12,
+      size: params.leakSize ?? 0.5,
+      colour: params.leakColour || 'amber',
+    },
   };
 }

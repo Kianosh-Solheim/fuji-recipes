@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import '../services/film_lab_server.dart';
 import '../theme.dart';
@@ -64,6 +65,11 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         (WebViewController()
           ..setJavaScriptMode(JavaScriptMode.unrestricted)
           ..setBackgroundColor(AppColors.ground));
+    // The video preview plays muted without a tap.
+    final platform = c.platform;
+    if (platform is AndroidWebViewController) {
+      platform.setMediaPlaybackRequiresUserGesture(false);
+    }
     c.loadRequest(Uri.parse('${server.localUrl}&app=1'));
     setState(() => _web = c);
   }

@@ -32,9 +32,13 @@ Future<void> main() async {
   runApp(FujiRecipesApp(store: store, server: server, notifier: notifier));
 }
 
-Future<String> _saveToGallery(File jpeg) async {
+Future<String> _saveToGallery(File file) async {
   if (!await Gal.hasAccess(toAlbum: true)) await Gal.requestAccess(toAlbum: true);
-  await Gal.putImage(jpeg.path, album: 'Film Lab');
+  if (FilmLabServer.isVideo(file.path)) {
+    await Gal.putVideo(file.path, album: 'Film Lab');
+  } else {
+    await Gal.putImage(file.path, album: 'Film Lab');
+  }
   return 'the gallery (album Film Lab)';
 }
 

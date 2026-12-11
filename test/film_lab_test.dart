@@ -8,6 +8,9 @@ void main() {
     expect(FilmLabServer.isPhoto('DSCF0001.RAF'), isTrue);
     expect(FilmLabServer.isPhoto('IMG_1.heic'), isTrue);
     expect(FilmLabServer.isPhoto('photo.JPG'), isTrue);
+    expect(FilmLabServer.isPhoto('DSCF0001.MOV'), isTrue);
+    expect(FilmLabServer.isVideo('DSCF0001.MOV'), isTrue);
+    expect(FilmLabServer.isVideo('DSCF0001.RAF'), isFalse);
     expect(FilmLabServer.isPhoto('notes.md'), isFalse);
   });
 

@@ -292,11 +292,15 @@ class FilmLabServer {
     '.rw2', '.pef', '.srw', '.x3f', '.3fr', '.iiq', '.erf', '.kdc', '.mrw', '.rwl',
   };
   static const _images = {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.hif', '.tif', '.tiff'};
+  static const _videos = {'.mov', '.mp4', '.m4v'};
 
+  /// Photos and video clips the editor can open.
   static bool isPhoto(String name) {
     final ext = p.extension(name).toLowerCase();
-    return _raw.contains(ext) || _images.contains(ext);
+    return _raw.contains(ext) || _images.contains(ext) || _videos.contains(ext);
   }
+
+  static bool isVideo(String name) => _videos.contains(p.extension(name).toLowerCase());
 
   Future<void> _list(HttpResponse res, String rel) async {
     if (hasStorageAccess != null && !await hasStorageAccess!()) {
@@ -343,6 +347,7 @@ class FilmLabServer {
   Future<void> _thumb(HttpResponse res, String? rel) async {
     final f = File(_resolve(rel));
     if (!await f.exists()) return _status(res, HttpStatus.notFound, 'No such photo');
+    if (isVideo(f.path)) return _status(res, HttpStatus.notFound, 'No preview for video');
     final st = await f.stat();
     final cache = File(p.join(_data.path, 'thumbs', '${_fnv('$rel|${st.modified.millisecondsSinceEpoch}')}.png'));
     if (!await cache.exists()) {
@@ -358,7 +363,8 @@ class FilmLabServer {
 
   Future<void> _export(HttpRequest req, String name) async {
     final safeName = p.basename(name).replaceAll(RegExp(r'[^\w.\- ]'), '_');
-    final bytes = await _body(req, limit: 200 * 1024 * 1024);
+    // Videos can be large; photos stay well under this.
+    final bytes = await _body(req, limit: 1536 * 1024 * 1024);
     String savedTo;
     if (saveToGallery != null) {
       final tmp = File(p.join((await getTemporaryDirectory()).path, safeName));
@@ -370,7 +376,7 @@ class FilmLabServer {
       var target = File(p.join(exportDir.path, safeName));
       var n = 2;
       while (await target.exists()) {
-        target = File(p.join(exportDir.path, '${p.basenameWithoutExtension(safeName)}-${n++}.jpg'));
+        target = File(p.join(exportDir.path, '${p.basenameWithoutExtension(safeName)}-${n++}${p.extension(safeName)}'));
       }
       await target.writeAsBytes(bytes);
       savedTo = exportDir.path;

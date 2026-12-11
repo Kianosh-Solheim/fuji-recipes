@@ -15,6 +15,7 @@ dependencies:
   shared_preferences: ^2.3.2
   file_picker: ^13.4.1
   webview_flutter: ^4.10.0
+  webview_flutter_android: ^4.0.0
   url_launcher: ^6.3.1
   permission_handler: ^11.3.1
   gal: ^2.3.0
@@ -32,3 +33,4 @@ flutter:
     - assets/editor/
     - assets/editor/vendor/libraw/
     - assets/editor/vendor/libheif/
+    - assets/editor/vendor/mp4/

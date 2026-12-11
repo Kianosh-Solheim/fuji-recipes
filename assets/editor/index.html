@@ -9,7 +9,7 @@
 </head>
 <body>
 <header class="bar">
-  <button id="btnLibrary" class="btn ghost" hidden aria-controls="library">
+  <button id="btnLibrary" class="btn ghost" hidden aria-controls="library" title="Library">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z"/></svg>
     <span>Library</span>
   </button>
@@ -19,15 +19,23 @@
     <span id="fileMeta" class="meta"></span>
   </div>
   <div class="actions">
-    <label class="btn ghost" id="btnOpenLocal" title="Open a photo from this device">
+    <label class="btn ghost" id="btnOpenLocal" title="Open a photo or video from this device">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6l2 2h10v10H3z"/></svg>
       <span>Open</span>
       <input id="fileInput" type="file" hidden
-        accept="image/*,.raf,.dng,.cr2,.cr3,.nef,.nrw,.arw,.orf,.rw2,.pef,.srw,.heic,.heif,.hif,.3fr,.iiq">
+        accept="image/*,video/mp4,video/quicktime,.mov,.raf,.dng,.cr2,.cr3,.nef,.nrw,.arw,.orf,.rw2,.pef,.srw,.heic,.heif,.hif,.3fr,.iiq">
     </label>
-    <button id="btnCompare" class="btn ghost" disabled title="Hold to see it without film (or press C)">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M5 5h5v14H5zM14 5h5v14h-5z" fill="none"/></svg>
-      <span>Compare</span>
+    <button id="btnUndo" class="btn ghost icon" disabled title="Undo (Ctrl+Z)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7H4V2M4.5 7A8 8 0 1 1 4 13" /></svg>
+    </button>
+    <button id="btnRedo" class="btn ghost icon" disabled title="Redo (Ctrl+Shift+Z)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 7h5V2M19.5 7A8 8 0 1 0 20 13" /></svg>
+    </button>
+    <button id="btnZoom" class="btn ghost icon" disabled title="1:1 zoom (Z)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21M8 10.5h5M10.5 8v5"/></svg>
+    </button>
+    <button id="btnCompare" class="btn ghost icon" disabled title="Before/after split (hold C, or hold the photo)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M5 5h5v14H5zM14 5h5v14h-5z"/></svg>
     </button>
     <button id="btnExport" class="btn primary" disabled>Export</button>
   </div>
@@ -37,20 +45,38 @@
   <aside id="library" class="library" hidden>
     <div class="lib-head">
       <nav id="crumbs" class="crumbs"></nav>
+      <button id="btnSelect" class="btn ghost small">Select</button>
       <button id="btnLibClose" class="btn ghost small only-mobile">Close</button>
     </div>
     <div id="libGrid" class="lib-grid"></div>
     <p id="libNote" class="note"></p>
+    <div id="batchBar" class="batch-bar" hidden>
+      <span id="batchCount">0 selected</span>
+      <button id="btnSelectAll" class="btn ghost small">All</button>
+      <button id="btnPasteLook" class="btn small" disabled title="Give the selected photos the look you are editing now">Paste look</button>
+      <button id="btnBatchExport" class="btn primary small" disabled>Export</button>
+    </div>
   </aside>
 
   <section id="viewer" class="viewer">
-    <canvas id="view"></canvas>
+    <div id="stage" class="stage">
+      <canvas id="view"></canvas>
+      <div id="cropBox" class="crop-box" hidden>
+        <div class="crop-grid"></div>
+        <span class="h nw" data-h="nw"></span><span class="h ne" data-h="ne"></span>
+        <span class="h sw" data-h="sw"></span><span class="h se" data-h="se"></span>
+      </div>
+      <div id="splitLine" class="split-line" hidden><span>Before</span><span>After</span></div>
+    </div>
+    <canvas id="zoomView" class="zoom-view" hidden></canvas>
+    <video id="videoView" class="video-view" hidden muted playsinline loop></video>
     <div id="empty" class="empty">
       <div class="reel" aria-hidden="true"></div>
       <h1>Develop a photo</h1>
       <p id="emptyHint">Open a RAW, HEIC or JPEG file to begin.</p>
     </div>
     <div id="compareTag" class="tag" hidden>Without film</div>
+    <div id="zoomTag" class="tag" hidden>100 % · drag to look around</div>
     <div id="busy" class="busy" hidden><div class="spinner"></div><span id="busyText"></span></div>
   </section>
 
@@ -60,6 +86,7 @@
       <button role="tab" data-tab="light">Light</button>
       <button role="tab" data-tab="grain">Grain</button>
       <button role="tab" data-tab="glow">Glow</button>
+      <button role="tab" data-tab="crop">Crop</button>
       <button role="tab" data-tab="frame">Frame</button>
     </nav>
     <div class="tab-body">
@@ -81,6 +108,10 @@
       <section data-pane="light" hidden>
         <div id="lightSliders"></div>
         <div class="row"><button id="btnAuto" class="btn small">Auto exposure</button><button id="btnResetLight" class="btn ghost small">Reset</button></div>
+        <div class="group">
+          <h3>Detail</h3>
+          <div id="detailSliders"></div>
+        </div>
         <div id="bwGroup" class="group" hidden>
           <h3>Contrast filter</h3>
           <div id="bwFilters" class="seg"></div>
@@ -88,15 +119,27 @@
       </section>
       <section data-pane="grain" hidden>
         <div id="grainSliders"></div>
-        <p class="note">Grain is sized to the full-resolution photo. Small previews soften it, as a real print would at that size.</p>
+        <p class="note">Grain is sized to the full-resolution photo. Use 1:1 zoom to judge it: small previews soften it, as a small print would.</p>
       </section>
       <section data-pane="glow" hidden>
         <div id="glowSliders"></div>
         <p class="note">Halation is the red glow film gets around bright lights. Bloom is a softer, wider haze.</p>
+        <div class="group">
+          <h3>Light leak</h3>
+          <div id="leakSliders"></div>
+          <div id="leakColours" class="seg wrap"></div>
+        </div>
+      </section>
+      <section data-pane="crop" hidden>
+        <div id="aspectList" class="seg wrap"></div>
+        <div class="row"><button id="btnFlipAspect" class="btn small">Portrait / landscape</button><button id="btnResetCrop" class="btn ghost small">Reset</button></div>
+        <div id="cropSliders"></div>
+        <p class="note">Drag inside the frame to move it, and its corners to resize. Straightening keeps the crop inside the photo.</p>
       </section>
       <section data-pane="frame" hidden>
         <div id="frameList" class="seg wrap"></div>
         <div id="frameSliders"></div>
+        <label class="check"><input id="dateStamp" type="checkbox"> Date stamp <small>orange, like a 90s compact</small></label>
       </section>
     </div>
   </aside>
@@ -104,13 +147,19 @@
 
 <dialog id="exportDialog">
   <form method="dialog" class="export">
-    <h2>Export</h2>
+    <h2 id="exTitle">Export</h2>
     <label>Size
       <select id="exSize">
         <option value="0">Full resolution</option>
         <option value="4096">4096 px long edge</option>
         <option value="2048" selected>2048 px long edge</option>
         <option value="1080">1080 px long edge</option>
+      </select>
+    </label>
+    <label id="exDevRow">RAW development
+      <select id="exDev">
+        <option value="best">Best quality (slower)</option>
+        <option value="fast">Fast (fine detail slightly softer)</option>
       </select>
     </label>
     <label>JPEG quality <output id="exQOut">92</output>

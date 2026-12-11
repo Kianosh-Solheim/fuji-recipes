@@ -1,15 +1,17 @@
 // WebGL2 film engine.
 //
 // Pipeline, all on the GPU:
-//   1. Glow pass: a small (GLOW_H px tall) highlight mask of the whole image,
-//      blurred twice: tight and red for halation, wide and neutral for bloom.
+//   1. Analysis pass over the whole (preview) image at GLOW_H px tall:
+//      a highlight mask for halation and bloom, and log luminance for clarity.
+//      Each is blurred to its own radius.
 //   2. Main pass, per output pixel:
-//      linear light -> exposure, white balance, vignette -> + halation/bloom
-//      -> stock crosstalk + saturation -> log exposure -> per-channel
-//      characteristic curve -> black/white point, split tint -> grain.
+//      crop/straighten -> linear light -> sharpen, clarity -> exposure, white balance,
+//      vignette, light leak, halation/bloom -> stock crosstalk + saturation
+//      -> log exposure -> per-channel characteristic curve -> black/white point,
+//      split tint -> grain.
 //
-// Grain and glow are defined relative to the full-resolution image, so the
-// preview and a full-size export show the same look.
+// Grain, glow, clarity and leaks are defined relative to the full image, so the
+// preview, the 1:1 zoom and a full-size export all show the same look.
 
 import { resolve } from './stocks.js';
 
@@ -65,18 +67,21 @@ void main() {
   ivec2 a = ivec2(floor(vec2(o) * ratio));
   ivec2 b = max(a + 1, ivec2(floor(vec2(o + 1) * ratio)));
   ivec2 step = max(ivec2(1), (b - a) / 4);
-  float hal = 0.0, blm = 0.0, n = 0.0;
+  float hal = 0.0, blm = 0.0, lg = 0.0, n = 0.0;
   for (int y = a.y; y < b.y; y += step.y) {
     for (int x = a.x; x < b.x; x += step.x) {
-      vec3 c = develop(fetchSrc(min(ivec2(x, y), uSrcSize - 1)));
+      vec3 raw = fetchSrc(min(ivec2(x, y), uSrcSize - 1));
+      vec3 c = develop(raw);
       float l = max(max(c.r, c.g), c.b);
       hal += softKnee(l, uThresh.x);
       blm += softKnee(dot(c, vec3(0.2126, 0.7152, 0.0722)), uThresh.y);
+      lg += log2(max(dot(raw, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
       n += 1.0;
     }
   }
-  hal /= n; blm /= n;
-  outColor = vec4(hal / (1.0 + hal), blm / (1.0 + blm), 0.0, 1.0);
+  hal /= n; blm /= n; lg /= n;
+  // Log luminance of the undeveloped image, packed into 0..1 (range -14..+2 stops).
+  outColor = vec4(hal / (1.0 + hal), blm / (1.0 + blm), clamp((lg + 14.0) / 16.0, 0.0, 1.0), 1.0);
 }`;
 
 const BLUR_FRAG = `#version 300 es
@@ -105,13 +110,25 @@ ${COMMON}
 uniform ivec2 uTileSize;     // size of this render target
 uniform ivec2 uTileOrigin;   // where it sits in the output image
 uniform ivec2 uOutSize;      // whole output image
-uniform float uFootprint;    // full-resolution pixels per output pixel
-uniform float uRefH;         // full-resolution image height
 uniform bool uFlipY;
+// Geometry: output pixel -> source pixel (source = whole image at this scale).
+uniform vec2 uSrcFull;       // size of the whole source image
+uniform vec2 uSrcOrigin;     // where the uploaded texture starts in it
+uniform vec2 uCropOrigin;    // crop corner, in source pixels before rotation
+uniform vec2 uCenter;        // rotation centre
+uniform mat2 uRot;
+uniform float uFootprint;    // full-resolution pixels per source pixel
+uniform float uRefH;         // full-resolution image height
 uniform sampler2D uHal;
 uniform sampler2D uBloom;
+uniform sampler2D uClar;
 uniform float uHalAmt, uBloomAmt;
+uniform float uSharpen, uClarity;
 uniform float uVignette, uAspect;
+uniform float uLeak;
+uniform vec2 uLeakA, uLeakB;  // leak centres in output uv
+uniform vec2 uLeakR;          // their radii
+uniform vec3 uLeakColor;
 uniform mat3 uMix;
 uniform float uSat;
 uniform vec2 uK;             // shadow, highlight slope per stop
@@ -146,7 +163,6 @@ float grain(vec2 p, float cell, uint seed) {
   float g1 = vnoise(p / cell, seed);
   float g2 = vnoise(p / (cell * 0.5) + 17.3, seed + 101u);
   float g3 = vnoise(p / (cell * 2.3) + 41.7, seed + 211u);
-  // Clumping: fine grain is stronger where the coarse field is dense.
   float g = mix(g1, g2, 0.25 + uGrainRough * 0.35) * (0.75 + 0.5 * abs(g3));
   return g * 2.0;
 }
@@ -157,24 +173,71 @@ float curve(float x, float kLo, float kHi, float pivot) {
   return 1.0 / (1.0 + exp(-k * t * 2.0));
 }
 
+// Bilinear sample of the source at a source-pixel position.
+vec3 sampleSrc(vec2 P) {
+  vec2 l = P - uSrcOrigin - 0.5;
+  ivec2 i = ivec2(floor(l));
+  vec2 f = l - vec2(i);
+  ivec2 mx = textureSize(uSrc, 0) - 1;
+  vec3 a = fetchSrc(clamp(i, ivec2(0), mx));
+  vec3 b = fetchSrc(clamp(i + ivec2(1, 0), ivec2(0), mx));
+  vec3 c = fetchSrc(clamp(i + ivec2(0, 1), ivec2(0), mx));
+  vec3 d = fetchSrc(clamp(i + ivec2(1, 1), ivec2(0), mx));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
 void main() {
   ivec2 local = ivec2(gl_FragCoord.xy);
   if (uFlipY) local.y = uTileSize.y - 1 - local.y;
   ivec2 gp = uTileOrigin + local;
   vec2 uv = (vec2(gp) + 0.5) / vec2(uOutSize);
 
-  vec3 lin = develop(fetchSrc(local));
+  // Crop and straighten.
+  vec2 Q = uCropOrigin + vec2(gp) + 0.5;
+  vec2 P = uCenter + uRot * (Q - uCenter);
+  vec2 suv = P / uSrcFull;
 
-  // Vignette, in light.
+  vec3 raw = sampleSrc(P);
+
+  // Sharpening (unsharp mask, in light).
+  if (uSharpen > 0.0) {
+    vec2 dx = uRot * vec2(1.0, 0.0), dy = uRot * vec2(0.0, 1.0);
+    vec3 blur = 0.25 * (sampleSrc(P + dx) + sampleSrc(P - dx) + sampleSrc(P + dy) + sampleSrc(P - dy));
+    raw = max(raw + (raw - blur) * uSharpen * 1.6, 0.0);
+  }
+
+  // Clarity: local contrast against a soft, large-radius base.
+  if (uClarity != 0.0) {
+    float l = dot(raw, vec3(0.2126, 0.7152, 0.0722));
+    float e = log2(max(l, 1e-4));
+    float base = texture(uClar, suv).b * 16.0 - 14.0;
+    float detail = clamp(e - base, -3.0, 3.0);
+    float mid = 1.0 - smoothstep(1.5, 3.0, abs(detail));
+    raw *= exp2(detail * uClarity * 0.45 * mid);
+  }
+
+  vec3 lin = develop(raw);
+
+  // Vignette, in light (in the frame, so it follows the crop).
   vec2 d = (uv - 0.5) * vec2(uAspect, 1.0);
   float r2 = dot(d, d) / dot(vec2(uAspect, 1.0) * 0.5, vec2(uAspect, 1.0) * 0.5);
   lin *= exp2(-uVignette * 1.6 * r2 * r2 - uVignette * 0.4 * r2);
 
+  // Light leak: warm light fogging the film from one edge.
+  if (uLeak > 0.0) {
+    vec2 la = (uv - uLeakA) * vec2(uAspect, 1.0);
+    vec2 lb = (uv - uLeakB) * vec2(uAspect, 1.0);
+    float g = exp(-dot(la, la) / (uLeakR.x * uLeakR.x)) + 0.55 * exp(-dot(lb, lb) / (uLeakR.y * uLeakR.y));
+    // Redder at the fringe, hotter and yellower in the core, like real fogging.
+    vec3 core = mix(uLeakColor, vec3(1.0, 0.85, 0.55), smoothstep(0.6, 1.4, g));
+    lin += core * g * uLeak * uLeak * 1.1;
+  }
+
   // Halation: light scattered back from the film base, picked up mostly by the red layer.
-  float h = texture(uHal, uv).r;
+  float h = texture(uHal, suv).r;
   h = h / max(1.0 - h, 0.02);
   lin += vec3(1.0, 0.22, 0.04) * h * uHalAmt * 1.4;
-  float bl = texture(uBloom, uv).g;
+  float bl = texture(uBloom, suv).g;
   bl = bl / max(1.0 - bl, 0.02);
   lin += vec3(1.0, 0.92, 0.85) * bl * uBloomAmt * 0.6;
 
@@ -182,8 +245,7 @@ void main() {
   if (uBW) {
     float m = dot(max(lin, 0.0), uBWWeights);
     float e = log2(max(m, 1e-6) / 0.18);
-    float v = curve(e, uK.x, uK.y, uPivot);
-    y = vec3(v);
+    y = vec3(curve(e, uK.x, uK.y, uPivot));
   } else {
     lin = max(uMix * lin, 0.0);
     float l = dot(lin, vec3(0.2126, 0.7152, 0.0722));
@@ -199,7 +261,7 @@ void main() {
   if (uBW) y += uTone * ly * (1.0 - ly) * 2.0;
   y = uLift + (uWhite - uLift) * clamp(y, 0.0, 1.0);
 
-  // Grain, sized in full-resolution pixels so it matches between preview and export.
+  // Grain lives on the film, so it is laid out in output pixels.
   if (uGrainAmt > 0.0) {
     vec2 p = (vec2(gp) + 0.5) * uFootprint;
     float cell = uGrainSize * uRefH / 1500.0;
@@ -216,9 +278,7 @@ void main() {
     // the highlights. Slide film (uGrainShadows high) keeps more in deep shadows.
     float fadeHigh = 1.0 - smoothstep(0.5, 0.97, ly2);
     float lift = mix(0.35 + 0.65 * smoothstep(0.0, 0.18, ly2), 1.0, uGrainShadows);
-    float w = fadeHigh * lift;
-    // Grain modulates density: lighter areas move less in absolute terms.
-    y += g * uGrainAmt * 0.05 * w * atten;
+    y += g * uGrainAmt * 0.05 * fadeHigh * lift * atten;
   }
 
   // Tiny dither against banding in smooth skies.
@@ -231,8 +291,7 @@ function compile(gl, type, src) {
   gl.shaderSource(sh, src);
   gl.compileShader(sh);
   if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(sh);
-    throw new Error('Shader compile failed: ' + log);
+    throw new Error('Shader compile failed: ' + gl.getShaderInfoLog(sh));
   }
   return sh;
 }
@@ -266,6 +325,58 @@ function hashString(s) {
   return h >>> 0;
 }
 
+// Crop rectangle (fractions of the image) and straighten angle (degrees).
+export function cropOf(params) {
+  const c = params.crop || {};
+  return {
+    x: c.x ?? 0, y: c.y ?? 0, w: c.w ?? 1, h: c.h ?? 1,
+    angle: params.angle || 0,
+  };
+}
+
+// Output size for a source of srcW x srcH with this crop.
+export function outputSize(params, srcW, srcH) {
+  const c = cropOf(params);
+  return { w: Math.max(1, Math.round(c.w * srcW)), h: Math.max(1, Math.round(c.h * srcH)) };
+}
+
+// Geometry for a source of size S: maps output pixel -> source pixel.
+function geometry(params, S) {
+  const c = cropOf(params);
+  const a = (c.angle * Math.PI) / 180;
+  const cos = Math.cos(a), sin = Math.sin(a);
+  return {
+    cropOrigin: [c.x * S[0], c.y * S[1]],
+    center: [S[0] / 2, S[1] / 2],
+    // column-major mat2: rotate by -angle (the image turns by +angle on screen)
+    rot: [cos, -sin, sin, cos],
+    map(qx, qy) {
+      const dx = qx - S[0] / 2, dy = qy - S[1] / 2;
+      return [S[0] / 2 + cos * dx + sin * dy, S[1] / 2 - sin * dx + cos * dy];
+    },
+  };
+}
+
+// Light leak placement from a position 0..1 around the frame.
+function leakSpots(pos) {
+  const t = ((pos % 1) + 1) % 1;
+  const side = Math.floor(t * 4), f = (t * 4) % 1;
+  const along = 0.15 + f * 0.7;
+  const pts = [
+    [along, -0.08], [1.08, along], [1 - along, 1.08], [-0.08, 1 - along],
+  ];
+  const a = pts[side];
+  const b = side % 2 === 0 ? [a[0] + 0.18, a[1] + (side === 0 ? 0.05 : -0.05)] : [a[0] + (side === 1 ? -0.05 : 0.05), a[1] + 0.2];
+  return { a, b };
+}
+
+const LEAK_COLOURS = {
+  amber: [1.0, 0.42, 0.08],
+  red: [1.0, 0.16, 0.06],
+  magenta: [0.95, 0.18, 0.45],
+  gold: [1.0, 0.7, 0.2],
+};
+
 export class FilmEngine {
   constructor(canvas) {
     this.canvas = canvas || document.createElement('canvas');
@@ -276,7 +387,7 @@ export class FilmEngine {
     this.gl = gl;
     this.maxTex = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), 4096);
     this.programs = {};
-    this.glowTargets = {};
+    this.targets = {};
     this.seed = 1;
   }
 
@@ -293,11 +404,11 @@ export class FilmEngine {
 
   setSeed(name) { this.seed = (hashString(name || 'film') % 100000) + 1; }
 
-  // Uploads an image (preview-sized) and returns a handle.
+  // Uploads an image and returns a handle.
   // img: { kind: 'linear16', width, height, data: Uint16Array RGB } or
   //      { kind: 'srgb8', width, height, data: Uint8ClampedArray RGBA } or
   //      { kind: 'srgb8', width, height, source: canvas/ImageBitmap }
-  // region (optional): { x, y, w, h } sub-rectangle of a larger linear16 buffer.
+  // region (optional): { x, y, w, h } sub-rectangle of a larger buffer.
   upload(img, region) {
     const gl = this.gl;
     const tex = gl.createTexture();
@@ -310,37 +421,39 @@ export class FilmEngine {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     const r = region || { x: 0, y: 0, w: img.width, h: img.height };
-    if (img.kind === 'linear16') {
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+    if (img.kind === 'linear16' || img.data) {
+      const sixteen = img.kind === 'linear16';
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, sixteen ? 2 : 4);
       gl.pixelStorei(gl.UNPACK_ROW_LENGTH, img.width);
       gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, r.x);
       gl.pixelStorei(gl.UNPACK_SKIP_ROWS, r.y);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16UI, r.w, r.h, 0, gl.RGB_INTEGER, gl.UNSIGNED_SHORT, img.data);
+      if (sixteen) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16UI, r.w, r.h, 0, gl.RGB_INTEGER, gl.UNSIGNED_SHORT, img.data);
+      } else {
+        const view = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, r.w, r.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, view);
+      }
       gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
       gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
       gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
-    } else if (img.data) {
+    } else if (region) {
+      const c = document.createElement('canvas');
+      c.width = r.w; c.height = r.h;
+      c.getContext('2d').drawImage(img.source, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, img.width);
-      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, r.x);
-      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, r.y);
-      const view = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, r.w, r.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, view);
-      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
-      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
-      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, c);
     } else {
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img.source);
     }
-    return { tex, kind: img.kind, width: r.w, height: r.h };
+    return { tex, kind: img.kind, width: r.w, height: r.h, origin: [r.x, r.y], full: [img.width, img.height] };
   }
 
   release(handle) { if (handle?.tex) this.gl.deleteTexture(handle.tex); }
 
   _target(name, w, h, linear) {
     const gl = this.gl;
-    let t = this.glowTargets[name];
+    let t = this.targets[name];
     if (t && t.w === w && t.h === h) return t;
     if (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fb); }
     const tex = gl.createTexture();
@@ -355,7 +468,7 @@ export class FilmEngine {
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
     t = { tex, fb, w, h };
-    this.glowTargets[name] = t;
+    this.targets[name] = t;
     return t;
   }
 
@@ -366,7 +479,7 @@ export class FilmEngine {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  // Builds the halation and bloom textures from a (preview) source.
+  // Builds the halation, bloom and clarity textures from a whole-image (preview) source.
   computeGlow(src, r) {
     const gl = this.gl;
     const gh = Math.min(GLOW_H, src.height);
@@ -375,8 +488,9 @@ export class FilmEngine {
     const tmp = this._target('tmp', gw, gh, true);
     const hal = this._target('hal', gw, gh, true);
     const bloom = this._target('bloom', gw, gh, true);
-    const need = r.halation.amount > 0 || r.bloom.amount > 0;
-    if (!need) { this._glow = { hal, bloom, off: true }; return this._glow; }
+    const clar = this._target('clar', gw, gh, true);
+    const need = r.halation.amount > 0 || r.bloom.amount > 0 || r.clarity !== 0;
+    if (!need) return { hal, bloom, clar, off: true };
 
     const g = this._prog(src.kind, 'glow');
     gl.useProgram(g.p);
@@ -385,7 +499,10 @@ export class FilmEngine {
     gl.uniform1i(g.u.uSrc, 0);
     gl.uniform2i(g.u.uSrcSize, src.width, src.height);
     gl.uniform2i(g.u.uGlowSize, gw, gh);
-    gl.uniform2f(g.u.uThresh, r.halation.threshold, r.bloom.threshold);
+    // JPEG/video white expands to about 4.0 in light (see fetchSrc), so only
+    // near-white areas should glow: raise the thresholds to match.
+    const tk = src.kind === 'linear16' ? 1 : 2.6;
+    gl.uniform2f(g.u.uThresh, r.halation.threshold * tk, r.bloom.threshold * tk);
     gl.uniform1f(g.u.uExposure, r.exposure + (src.kind === 'linear16' ? this.baseline : 0));
     gl.uniform3fv(g.u.uWB, wbMultipliers(r.temp, r.tint));
     this._draw(mask.fb, gw, gh);
@@ -403,13 +520,14 @@ export class FilmEngine {
     pass(mask, tmp, [1, 0], sh); pass(tmp, hal, [0, 1], sh);
     const sb = r.bloom.radius * gh;
     pass(mask, tmp, [1, 0], sb); pass(tmp, bloom, [0, 1], sb);
-    this._glow = { hal, bloom, off: false };
-    return this._glow;
+    const sc = 0.012 * gh;
+    pass(mask, tmp, [1, 0], sc); pass(tmp, clar, [0, 1], sc);
+    return { hal, bloom, clar, off: false };
   }
 
-  // Main pass into the current framebuffer.
+  // Main pass. src: uploaded handle (whole image or a region of it).
   // opts: { fb (null = canvas), tileW, tileH, origin [x,y], outW, outH, refH, flipY }
-  _main(src, r, glow, opts) {
+  _main(src, r, glow, params, opts) {
     const gl = this.gl;
     const m = this._prog(src.kind, 'main');
     gl.useProgram(m.p);
@@ -423,20 +541,38 @@ export class FilmEngine {
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, glow.bloom.tex);
     gl.uniform1i(u.uBloom, 2);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, glow.clar.tex);
+    gl.uniform1i(u.uClar, 3);
     gl.activeTexture(gl.TEXTURE0);
 
+    const S = src.full;
+    const geo = geometry(params, S);
     gl.uniform2i(u.uTileSize, opts.tileW, opts.tileH);
     gl.uniform2i(u.uTileOrigin, opts.origin[0], opts.origin[1]);
     gl.uniform2i(u.uOutSize, opts.outW, opts.outH);
-    gl.uniform1f(u.uFootprint, opts.refH / opts.outH);
-    gl.uniform1f(u.uRefH, opts.refH);
     gl.uniform1i(u.uFlipY, opts.flipY ? 1 : 0);
+    gl.uniform2f(u.uSrcFull, S[0], S[1]);
+    gl.uniform2f(u.uSrcOrigin, src.origin[0], src.origin[1]);
+    gl.uniform2fv(u.uCropOrigin, geo.cropOrigin);
+    gl.uniform2fv(u.uCenter, geo.center);
+    gl.uniformMatrix2fv(u.uRot, false, geo.rot);
+    gl.uniform1f(u.uFootprint, opts.refH / S[1]);
+    gl.uniform1f(u.uRefH, opts.refH);
     gl.uniform1f(u.uExposure, r.exposure + (src.kind === 'linear16' ? this.baseline : 0));
     gl.uniform3fv(u.uWB, wbMultipliers(r.temp, r.tint));
     gl.uniform1f(u.uHalAmt, glow.off ? 0 : r.halation.amount);
     gl.uniform1f(u.uBloomAmt, glow.off ? 0 : r.bloom.amount);
+    gl.uniform1f(u.uSharpen, r.sharpen);
+    gl.uniform1f(u.uClarity, glow.off ? 0 : r.clarity);
     gl.uniform1f(u.uVignette, r.vignette);
     gl.uniform1f(u.uAspect, opts.outW / opts.outH);
+    const leak = leakSpots(r.leak.position);
+    gl.uniform1f(u.uLeak, r.leak.amount);
+    gl.uniform2fv(u.uLeakA, leak.a);
+    gl.uniform2fv(u.uLeakB, leak.b);
+    gl.uniform2f(u.uLeakR, 0.18 + r.leak.size * 0.35, 0.12 + r.leak.size * 0.25);
+    gl.uniform3fv(u.uLeakColor, LEAK_COLOURS[r.leak.colour] || LEAK_COLOURS.amber);
     const mx = r.mix;
     // GLSL mat3 is column-major; our rows are output channels.
     gl.uniformMatrix3fv(u.uMix, false, [
@@ -461,74 +597,92 @@ export class FilmEngine {
     gl.uniform1f(u.uGrainColour, r.grain.colour);
     gl.uniform1f(u.uGrainRough, r.grain.rough);
     gl.uniform1f(u.uGrainShadows, r.grain.shadows);
-    gl.uniform1ui(u.uSeed, this.seed);
+    gl.uniform1ui(u.uSeed, opts.seed ?? this.seed);
     this._draw(opts.fb || null, opts.tileW, opts.tileH);
   }
 
-  // Renders a preview source onto this.canvas. refH = full-resolution height.
+  // Renders a whole-image (preview) source onto this.canvas.
   render(src, params, refH) {
     const r = resolve(params);
-    if (this.canvas.width !== src.width || this.canvas.height !== src.height) {
-      this.canvas.width = src.width;
-      this.canvas.height = src.height;
+    const out = outputSize(params, src.width, src.height);
+    if (this.canvas.width !== out.w || this.canvas.height !== out.h) {
+      this.canvas.width = out.w;
+      this.canvas.height = out.h;
     }
     const glow = this.computeGlow(src, r);
-    this._main(src, r, glow, {
-      fb: null, tileW: src.width, tileH: src.height, origin: [0, 0],
-      outW: src.width, outH: src.height, refH: refH || src.height, flipY: true,
+    this._main(src, r, glow, params, {
+      fb: null, tileW: out.w, tileH: out.h, origin: [0, 0],
+      outW: out.w, outH: out.h, refH: refH || src.height, flipY: true,
     });
     return this.canvas;
   }
 
-  // Renders a small source to an ImageData (for stock thumbnails).
+  // Renders a small whole-image source to an ImageData (stock thumbnails).
   renderToImageData(src, params, refH) {
     const r = resolve(params);
     const glow = this.computeGlow(src, r);
-    const t = this._target('out', src.width, src.height, false);
-    this._main(src, r, glow, {
-      fb: t.fb, tileW: src.width, tileH: src.height, origin: [0, 0],
-      outW: src.width, outH: src.height, refH: refH || src.height, flipY: false,
+    const out = outputSize(params, src.width, src.height);
+    const t = this._target('out', out.w, out.h, false);
+    this._main(src, r, glow, params, {
+      fb: t.fb, tileW: out.w, tileH: out.h, origin: [0, 0],
+      outW: out.w, outH: out.h, refH: refH || src.height, flipY: false,
     });
-    const px = new Uint8ClampedArray(src.width * src.height * 4);
-    this.gl.readPixels(0, 0, src.width, src.height, this.gl.RGBA, this.gl.UNSIGNED_BYTE, px);
-    return new ImageData(px, src.width, src.height);
+    const px = new Uint8ClampedArray(out.w * out.h * 4);
+    this.gl.readPixels(0, 0, out.w, out.h, this.gl.RGBA, this.gl.UNSIGNED_BYTE, px);
+    return new ImageData(px, out.w, out.h);
   }
 
-  // Full export in tiles. full: image object at export size (see upload()).
-  // previewSrc: uploaded preview handle used for the glow. Calls put(imageData, x, y) per tile.
+  // Renders one rectangle of the output image from a full (or scaled) image.
+  // full: decoded image object; previewSrc: uploaded preview handle (for glow/clarity);
+  // rect: { x, y, w, h } in output pixels. Returns ImageData.
+  renderRegion(full, previewSrc, params, refH, rect, glow, seed) {
+    const r = resolve(params);
+    glow = glow || this.computeGlow(previewSrc, r);
+    const S = [full.width, full.height];
+    const out = outputSize(params, S[0], S[1]);
+    const geo = geometry(params, S);
+    // Source area this rectangle needs: map its corners, pad for sharpening/bilinear.
+    const cropO = geo.cropOrigin;
+    const corners = [[rect.x, rect.y], [rect.x + rect.w, rect.y], [rect.x, rect.y + rect.h], [rect.x + rect.w, rect.y + rect.h]]
+      .map(([x, y]) => geo.map(cropO[0] + x, cropO[1] + y));
+    const pad = 4;
+    const x0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[0]))) - pad);
+    const y0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[1]))) - pad);
+    const x1 = Math.min(S[0], Math.ceil(Math.max(...corners.map((c) => c[0]))) + pad);
+    const y1 = Math.min(S[1], Math.ceil(Math.max(...corners.map((c) => c[1]))) + pad);
+    const region = { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
+    const src = this.upload(full, region);
+    const t = this._target('tile', rect.w, rect.h, false);
+    this._main(src, r, glow, params, {
+      fb: t.fb, tileW: rect.w, tileH: rect.h, origin: [rect.x, rect.y],
+      outW: out.w, outH: out.h, refH, flipY: false, seed,
+    });
+    const px = new Uint8ClampedArray(rect.w * rect.h * 4);
+    this.gl.readPixels(0, 0, rect.w, rect.h, this.gl.RGBA, this.gl.UNSIGNED_BYTE, px);
+    this.release(src);
+    return new ImageData(px, rect.w, rect.h);
+  }
+
+  // Full export in tiles. Calls put(imageData, x, y) per tile (output coordinates).
   async renderTiles(full, previewSrc, params, refH, put, onProgress) {
     const r = resolve(params);
     const glow = this.computeGlow(previewSrc, r);
-    const T = Math.min(this.maxTex, 2048);
-    const tilesX = Math.ceil(full.width / T), tilesY = Math.ceil(full.height / T);
+    const out = outputSize(params, full.width, full.height);
+    // Rotated tiles need a larger source area, so keep tiles well under the texture limit.
+    const T = Math.min(Math.floor(this.maxTex / 1.5), 2048);
+    const tilesX = Math.ceil(out.w / T), tilesY = Math.ceil(out.h / T);
     let done = 0;
     for (let ty = 0; ty < tilesY; ty++) {
       for (let tx = 0; tx < tilesX; tx++) {
         const x = tx * T, y = ty * T;
-        const w = Math.min(T, full.width - x), h = Math.min(T, full.height - y);
-        let src;
-        if (full.kind === 'linear16' || full.data) {
-          src = this.upload(full, { x, y, w, h });
-        } else {
-          const c = document.createElement('canvas');
-          c.width = w; c.height = h;
-          c.getContext('2d').drawImage(full.source, x, y, w, h, 0, 0, w, h);
-          src = this.upload({ kind: 'srgb8', width: w, height: h, source: c });
-        }
-        const t = this._target('tile', w, h, false);
-        this._main(src, r, glow, {
-          fb: t.fb, tileW: w, tileH: h, origin: [x, y],
-          outW: full.width, outH: full.height, refH, flipY: false,
-        });
-        const px = new Uint8ClampedArray(w * h * 4);
-        this.gl.readPixels(0, 0, w, h, this.gl.RGBA, this.gl.UNSIGNED_BYTE, px);
-        this.release(src);
-        put(new ImageData(px, w, h), x, y);
+        const rect = { x, y, w: Math.min(T, out.w - x), h: Math.min(T, out.h - y) };
+        put(this.renderRegion(full, previewSrc, params, refH, rect, glow), x, y);
         done++;
         onProgress?.(done / (tilesX * tilesY));
         await new Promise((res) => setTimeout(res, 0));
       }
     }
+    return out;
   }
 }
 

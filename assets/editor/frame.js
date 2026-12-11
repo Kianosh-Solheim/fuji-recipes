@@ -53,6 +53,7 @@ export function drawFrame(ctx, type, imgW, imgH, opts = {}) {
   }
   ctx.restore();
   drawDust(ctx, m.l, m.t, imgW, imgH, opts.dust, opts.seed);
+  if (opts.dateStamp) drawDateStamp(ctx, m.l, m.t, imgW, imgH, opts.date);
   return { W, H, m };
 }
 
@@ -184,6 +185,35 @@ function drawDust(ctx, x0, y0, imgW, imgH, amount, seed) {
     }
     ctx.stroke();
   }
+  ctx.restore();
+}
+
+// The orange date imprint of 90s compact cameras: 'YY MM DD, bottom right,
+// with the soft glow the LEDs left on the film.
+export function dateText(date) {
+  const d = date instanceof Date && !isNaN(date) ? date : new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `'${p(d.getFullYear() % 100)} ${p(d.getMonth() + 1)} ${p(d.getDate())}`;
+}
+
+function drawDateStamp(ctx, x0, y0, imgW, imgH, date) {
+  const short = Math.min(imgW, imgH);
+  const size = short * 0.042;
+  const text = dateText(date);
+  ctx.save();
+  ctx.font = `600 ${size}px "DSEG7 Classic", "Digital-7", ui-monospace, "DejaVu Sans Mono", monospace`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'alphabetic';
+  const x = x0 + imgW - short * 0.06, y = y0 + imgH - short * 0.055;
+  ctx.globalCompositeOperation = 'screen';
+  ctx.shadowColor = 'rgba(255, 110, 20, 0.9)';
+  ctx.shadowBlur = size * 0.5;
+  ctx.fillStyle = 'rgba(255, 150, 50, 0.85)';
+  if ('letterSpacing' in ctx) ctx.letterSpacing = `${size * 0.08}px`;
+  ctx.fillText(text, x, y);
+  ctx.shadowBlur = size * 0.12;
+  ctx.fillStyle = 'rgba(255, 196, 120, 0.75)';
+  ctx.fillText(text, x, y);
   ctx.restore();
 }
 

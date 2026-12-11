@@ -60,8 +60,13 @@ The **Film Lab** tab develops photos to look like film. It opens Fujifilm RAF an
 - **Grain** sized to the full-resolution photo, stronger in the midtones like real film.
 - **Halation and bloom:** the red glow around bright lights, and a softer haze.
 - **Frames:** scan edge, print border or a 35mm strip with sprocket holes.
-- Light controls, saved looks, and edits remembered per photo. Original files are never changed.
-- **Export** at full resolution or smaller. On Android exports go to the gallery album *Film Lab*; on Linux to `~/Pictures/Film Lab` (changeable).
+- **Crop and straighten** with 3:2, 4:5, 1:1, 16:9 and XPan 65:24 frames.
+- **1:1 zoom** to judge grain and sharpness at full size, and a draggable **before/after split**.
+- **Sharpness and clarity**, **light leaks**, **dust**, and an orange **date stamp**.
+- **Undo/redo**, saved looks, and edits remembered per photo. Original files are never changed.
+- **Batch:** select photos in the library, paste the current look onto them, and export them all.
+- **Video:** opens MOV/MP4 clips, previews the look with moving grain, and exports H.264 MP4 with the sound. Needs a device that can decode the clip (X100VI H.265 4:2:2 10-bit clips may need a computer).
+- **Export** at full resolution or smaller, with progress and time left (and a notification on Android). A *Fast* RAW development option is about three times quicker for RAF files. On Android exports go to the gallery album *Film Lab*; on Linux to `~/Pictures/Film Lab` (changeable).
 
 ### How it runs
 

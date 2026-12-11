@@ -1,22 +1,31 @@
-import { FilmEngine } from './engine.js';
+import { FilmEngine, outputSize, cropOf } from './engine.js';
 import {
   STOCKS, STOCK_BY_ID, FAMILIES, BW_FILTERS, STOCK_LINKED,
   defaultParams, stockDefaults, paramsFromRecipe,
 } from './stocks.js';
 import { decode, decodeRaw, kindOf, fit, autoExposure } from './decode.js';
 import { FRAMES, frameMargins, drawFrame, composeInto } from './frame.js';
+import { VideoSession, isVideo } from './video.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
 const IN_APP = qs.get('app') === '1';
+const FULL_CROP = { x: 0, y: 0, w: 1, h: 1 };
 
 const state = {
   host: null,           // server info, or null when opened without the app
   dir: '',
-  photo: null,          // { name, path, bytes, kind, decoded, refH, meta }
+  entries: [],          // current library folder
+  photo: null,          // { name, path, bytes, kind, decoded, refH, meta, full }
+  video: null,          // VideoSession when a clip is open
   src: null, thumbSrc: null,
   params: defaultParams(),
-  compare: false,
+  compare: false,       // hold-to-compare
+  split: null,          // 0..1 when the before/after split is on
+  cropMode: false,
+  zoom: null,           // { cx, cy } in full-resolution output pixels when 1:1 is on
+  history: { stack: [], index: -1 },
+  select: { on: false, paths: new Set() },
   recipes: [],
   presets: [],
 };
@@ -39,9 +48,17 @@ function toast(msg, error = false, ms = 3200) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { t.hidden = true; }, ms);
 }
-function busy(text) {
+let busyTimer;
+function busy(text, { clock = false } = {}) {
+  clearInterval(busyTimer);
   $('busy').hidden = !text;
   $('busyText').textContent = text || '';
+  if (text && clock) {
+    const t0 = performance.now();
+    busyTimer = setInterval(() => {
+      $('busyText').textContent = `${text}  ${fmtTime((performance.now() - t0) / 1000)}`;
+    }, 500);
+  }
 }
 async function api(path, opts) {
   const res = await fetch('api/' + path, opts);
@@ -56,11 +73,21 @@ function store(key, value) {
   return null;
 }
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const clone = (o) => JSON.parse(JSON.stringify(o));
+function fmtTime(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m ? `${m} min ${String(s).padStart(2, '0')} s` : `${s} s`;
+}
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
 
 // ---------------------------------------------------------------- rendering
 let renderQueued = false;
 function requestRender() {
-  if (renderQueued || !state.src) return;
+  if (renderQueued || (!state.src && !state.video)) return;
   renderQueued = true;
   requestAnimationFrame(() => {
     renderQueued = false;
@@ -70,13 +97,75 @@ function requestRender() {
 
 function frameOpts(p = state.params) {
   const s = STOCK_BY_ID[p.stock];
-  return { family: s.family, bw: !!s.bw, iso: s.iso || '', seed: engine.seed, frameNo: 1 + (engine.seed % 35), dust: p.dust || 0 };
+  return {
+    family: s.family, bw: !!s.bw, iso: s.iso || '', seed: engine.seed, frameNo: 1 + (engine.seed % 35),
+    dust: p.dust || 0, dateStamp: !!p.dateStamp, date: state.photo?.date,
+  };
+}
+
+// The look without film: same exposure, crop and straightening.
+function neutralOf(p) {
+  return {
+    ...defaultParams('neutral'), exposure: p.exposure, crop: p.crop, angle: p.angle,
+    grain: 0, halation: 0, bloom: 0, frame: 'none', dust: 0, dateStamp: false,
+  };
+}
+
+function viewParams() {
+  if (state.compare) return neutralOf(state.params);
+  if (state.cropMode) return { ...state.params, crop: FULL_CROP, frame: 'none', dust: 0, dateStamp: false, vignette: 0, leak: 0 };
+  return state.params;
 }
 
 function drawView() {
-  const p = state.compare ? { ...defaultParams('neutral'), exposure: state.params.exposure, frame: 'none', grain: 0, halation: 0, bloom: 0, dust: 0 } : state.params;
+  if (state.video) { state.video.renderPreview(state.params); return; }
+  if (!state.src) return;
+  if (state.zoom) { drawZoom(); return; }
+  const p = viewParams();
   const canvas = engine.render(state.src, p, state.photo.refH);
-  composeInto(view, canvas, p.frame, frameOpts(p));
+  const { m } = composeInto(view, canvas, p.frame, frameOpts(p));
+  if (state.split != null && !state.compare && !state.cropMode) {
+    // Left of the line: the same photo without film.
+    const before = engine.render(state.src, neutralOf(p), state.photo.refH);
+    const sx = Math.round(before.width * state.split);
+    if (sx > 0) view.getContext('2d').drawImage(before, 0, 0, sx, before.height, m.l, m.t, sx, before.height);
+    // Restore the engine canvas for anything else that reads it.
+    engine.render(state.src, p, state.photo.refH);
+  }
+  placeOverlays(m);
+}
+
+// Where the image sits on screen, for the crop box and split line.
+function imageRect(m) {
+  const vr = view.getBoundingClientRect();
+  const sr = $('stage').getBoundingClientRect();
+  const k = vr.width / view.width;
+  return {
+    left: vr.left - sr.left + m.l * k, top: vr.top - sr.top + m.t * k,
+    width: (view.width - m.l - m.r) * k, height: (view.height - m.t - m.b) * k,
+  };
+}
+
+let lastMargins = { l: 0, t: 0, r: 0, b: 0 };
+function placeOverlays(m = lastMargins) {
+  lastMargins = m;
+  const r = imageRect(m);
+  const box = $('cropBox');
+  box.hidden = !state.cropMode;
+  if (state.cropMode) {
+    const c = cropOf(state.params);
+    Object.assign(box.style, {
+      left: `${r.left + c.x * r.width}px`, top: `${r.top + c.y * r.height}px`,
+      width: `${c.w * r.width}px`, height: `${c.h * r.height}px`,
+    });
+  }
+  const line = $('splitLine');
+  line.hidden = state.split == null || state.cropMode;
+  if (!line.hidden) {
+    Object.assign(line.style, {
+      left: `${r.left + state.split * r.width - 1}px`, top: `${r.top}px`, height: `${r.height}px`,
+    });
+  }
 }
 
 let thumbTimer;
@@ -89,13 +178,50 @@ async function renderThumbs() {
   for (const s of STOCKS) {
     const c = document.querySelector(`.stock[data-id="${s.id}"] canvas`);
     if (!c) continue;
-    const p = { ...state.params, stock: s.id, ...stockDefaults(s.id), frame: 'none', bwFilter: 'none' };
+    const p = { ...state.params, stock: s.id, ...stockDefaults(s.id), frame: 'none', bwFilter: 'none', leak: 0 };
     const img = engine.renderToImageData(state.thumbSrc, p, state.photo.refH);
     c.width = img.width; c.height = img.height;
     c.getContext('2d').putImageData(img, 0, 0);
   }
-  // Restore the main view (thumbnail renders reuse the GL state).
   requestRender();
+}
+
+// ---------------------------------------------------------------- history
+function pushHistory() {
+  const h = state.history;
+  const snap = JSON.stringify(state.params);
+  if (h.stack[h.index] === snap) return;
+  h.stack = h.stack.slice(0, h.index + 1);
+  h.stack.push(snap);
+  if (h.stack.length > 100) h.stack.shift();
+  h.index = h.stack.length - 1;
+  syncHistoryButtons();
+}
+function resetHistory() {
+  state.history = { stack: [JSON.stringify(state.params)], index: 0 };
+  syncHistoryButtons();
+}
+function syncHistoryButtons() {
+  const h = state.history;
+  $('btnUndo').disabled = h.index <= 0;
+  $('btnRedo').disabled = h.index >= h.stack.length - 1;
+}
+function stepHistory(d) {
+  const h = state.history;
+  const i = h.index + d;
+  if (i < 0 || i >= h.stack.length) return;
+  h.index = i;
+  state.params = { ...defaultParams(), ...JSON.parse(h.stack[i]) };
+  syncAll(); requestRender(); scheduleThumbs(); saveEdit();
+  syncHistoryButtons();
+}
+$('btnUndo').addEventListener('click', () => stepHistory(-1));
+$('btnRedo').addEventListener('click', () => stepHistory(1));
+
+// A finished change: record it, save it.
+function commit() {
+  pushHistory();
+  saveEdit();
 }
 
 // ---------------------------------------------------------------- controls
@@ -110,6 +236,10 @@ const SLIDERS = {
     { key: 'saturation', label: 'Saturation', min: -1, max: 1, step: 0.01, fmt: pct },
     { key: 'fade', label: 'Fade', min: 0, max: 1, step: 0.01, fmt: pct0 },
   ],
+  detail: [
+    { key: 'sharpen', label: 'Sharpness', min: 0, max: 1, step: 0.01, fmt: pct0 },
+    { key: 'clarity', label: 'Clarity', min: -1, max: 1, step: 0.01, fmt: pct },
+  ],
   grain: [
     { key: 'grain', label: 'Amount', min: 0, max: 2, step: 0.01, fmt: pct0 },
     { key: 'grainSize', label: 'Size', min: 0.5, max: 2.5, step: 0.01, fmt: (v) => `${v.toFixed(2)}×` },
@@ -120,6 +250,14 @@ const SLIDERS = {
     { key: 'halation', label: 'Halation', min: 0, max: 1.5, step: 0.01, fmt: pct0 },
     { key: 'bloom', label: 'Bloom', min: 0, max: 1, step: 0.01, fmt: pct0 },
     { key: 'glowThreshold', label: 'Threshold', min: -2, max: 2, step: 0.05, fmt: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} EV` },
+  ],
+  leak: [
+    { key: 'leak', label: 'Amount', min: 0, max: 1, step: 0.01, fmt: pct0 },
+    { key: 'leakPos', label: 'Position', min: 0, max: 1, step: 0.005, fmt: (v) => ['Top', 'Right', 'Bottom', 'Left'][Math.min(3, Math.floor(v * 4))] },
+    { key: 'leakSize', label: 'Size', min: 0, max: 1, step: 0.01, fmt: pct0 },
+  ],
+  crop: [
+    { key: 'angle', label: 'Straighten', min: -15, max: 15, step: 0.1, fmt: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°` },
   ],
   frame: [
     { key: 'vignette', label: 'Vignette', min: -0.6, max: 1.2, step: 0.01, fmt: pct },
@@ -145,13 +283,11 @@ function buildSliders() {
       el.innerHTML = `<div class="top"><span title="Double-click to reset">${s.label}</span><span class="val"></span></div>
         <input type="range" min="${s.min}" max="${s.max}" step="${s.step}" aria-label="${s.label}">`;
       const input = el.querySelector('input');
-      input.addEventListener('input', () => {
-        setParam(s.key, parseFloat(input.value));
-      });
-      input.addEventListener('change', () => { scheduleThumbs(); saveEdit(); });
+      input.addEventListener('input', () => setParam(s.key, parseFloat(input.value)));
+      input.addEventListener('change', () => { scheduleThumbs(); commit(); });
       el.querySelector('.top span').addEventListener('dblclick', () => {
         setParam(s.key, defaultFor(s.key), true);
-        scheduleThumbs(); saveEdit();
+        scheduleThumbs(); commit();
       });
       host.appendChild(el);
     }
@@ -163,6 +299,7 @@ function setParam(key, value, untouch = false) {
   const t = new Set(state.params.touched || []);
   if (STOCK_LINKED.includes(key)) untouch ? t.delete(key) : t.add(key);
   state.params.touched = [...t];
+  if (key === 'angle') refitCropForAngle();
   syncSlider(key);
   requestRender();
 }
@@ -171,20 +308,38 @@ function syncSlider(key) {
   const el = document.querySelector(`.slider[data-key="${key}"]`);
   if (!el) return;
   const def = Object.values(SLIDERS).flat().find((s) => s.key === key);
-  const v = state.params[key];
+  const v = state.params[key] ?? defaultFor(key);
   el.querySelector('input').value = v;
   el.querySelector('.val').textContent = def.fmt(v);
   el.classList.toggle('changed', Math.abs(v - defaultFor(key)) > 1e-6);
 }
 
+function pressed(selector, id) {
+  document.querySelectorAll(selector).forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === id)));
+}
+
 function syncAll() {
   for (const s of Object.values(SLIDERS).flat()) syncSlider(s.key);
-  document.querySelectorAll('.stock').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === state.params.stock)));
+  pressed('.stock', state.params.stock);
   const st = STOCK_BY_ID[state.params.stock];
   $('stockDesc').textContent = st ? st.desc : '';
   $('bwGroup').hidden = !st?.bw;
-  document.querySelectorAll('#bwFilters button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === state.params.bwFilter)));
-  document.querySelectorAll('#frameList button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === state.params.frame)));
+  pressed('#bwFilters button', state.params.bwFilter);
+  pressed('#frameList button', state.params.frame);
+  pressed('#leakColours button', state.params.leakColour);
+  pressed('#aspectList button', aspectKey(state.params.aspect));
+  $('dateStamp').checked = !!state.params.dateStamp;
+}
+
+function segButtons(host, items, onPick) {
+  host.innerHTML = '';
+  for (const [id, label] of items) {
+    const b = document.createElement('button');
+    b.dataset.id = id;
+    b.textContent = label;
+    b.addEventListener('click', () => onPick(id));
+    host.appendChild(b);
+  }
 }
 
 function buildStocks() {
@@ -211,22 +366,18 @@ function buildStocks() {
   desc.id = 'stockDesc';
   host.prepend(desc);
 
-  const bw = $('bwFilters');
-  for (const id of Object.keys(BW_FILTERS)) {
-    const b = document.createElement('button');
-    b.dataset.id = id;
-    b.textContent = id === 'none' ? 'None' : id[0].toUpperCase() + id.slice(1);
-    b.addEventListener('click', () => { state.params.bwFilter = id; syncAll(); requestRender(); saveEdit(); });
-    bw.appendChild(b);
-  }
-  const fl = $('frameList');
-  for (const f of FRAMES) {
-    const b = document.createElement('button');
-    b.dataset.id = f.id;
-    b.textContent = f.label;
-    b.addEventListener('click', () => { state.params.frame = f.id; syncAll(); requestRender(); saveEdit(); });
-    fl.appendChild(b);
-  }
+  segButtons($('bwFilters'), Object.keys(BW_FILTERS).map((id) => [id, id === 'none' ? 'None' : id[0].toUpperCase() + id.slice(1)]),
+    (id) => { state.params.bwFilter = id; syncAll(); requestRender(); commit(); });
+  segButtons($('frameList'), FRAMES.map((f) => [f.id, f.label]),
+    (id) => { state.params.frame = id; syncAll(); requestRender(); commit(); });
+  segButtons($('leakColours'), [['amber', 'Amber'], ['red', 'Red'], ['magenta', 'Magenta'], ['gold', 'Gold']],
+    (id) => {
+      state.params.leakColour = id;
+      if (!state.params.leak) state.params.leak = 0.5;
+      syncAll(); requestRender(); commit();
+    });
+  segButtons($('aspectList'), ASPECTS.map(([id, label]) => [id, label]), (id) => setAspect(id));
+  $('dateStamp').addEventListener('change', (e) => { state.params.dateStamp = e.target.checked; requestRender(); commit(); });
 }
 
 function chooseStock(id) {
@@ -236,7 +387,7 @@ function chooseStock(id) {
   for (const k of STOCK_LINKED) if (!(p.touched || []).includes(k)) p[k] = d[k];
   syncAll();
   requestRender();
-  saveEdit();
+  commit();
 }
 
 // ---------------------------------------------------------------- tabs
@@ -244,8 +395,166 @@ document.querySelectorAll('.tabs button').forEach((b) => {
   b.addEventListener('click', () => {
     document.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
     document.querySelectorAll('[data-pane]').forEach((p) => { p.hidden = p.dataset.pane !== b.dataset.tab; });
+    const crop = b.dataset.tab === 'crop';
+    if (crop !== state.cropMode) {
+      state.cropMode = crop;
+      if (crop && state.zoom) setZoom(false);
+      requestRender();
+    }
   });
 });
+
+// ---------------------------------------------------------------- crop & straighten
+const ASPECTS = [
+  ['free', 'Free'], ['original', 'Original'], ['3:2', '3:2'], ['4:5', '4:5'],
+  ['1:1', '1:1'], ['16:9', '16:9'], ['65:24', 'XPan 65:24'],
+];
+// Stored as e.g. "3:2" or "2:3" (portrait); the buttons show the landscape name.
+function aspectKey(a) {
+  if (!a || a === 'free' || a === 'original') return a || 'free';
+  const [w, h] = a.split(':');
+  for (const k of [`${w}:${h}`, `${h}:${w}`]) if (ASPECTS.some(([id]) => id === k)) return k;
+  return 'free';
+}
+// Aspect (width / height) in pixels, or null for free.
+function aspectValue(a) {
+  if (!a || a === 'free') return null;
+  const S = srcSize();
+  if (a === 'original') return S[0] / S[1];
+  const [w, h] = a.split(':').map(Number);
+  return w / h;
+}
+function srcSize() {
+  return state.src ? [state.src.width, state.src.height] : [3, 2];
+}
+
+// Does a crop (fractions) stay inside the photo once straightened?
+function cropFits(c, angle) {
+  const S = srcSize();
+  const a = (angle * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
+  const cx = S[0] / 2, cy = S[1] / 2;
+  const pts = [[c.x, c.y], [c.x + c.w, c.y], [c.x, c.y + c.h], [c.x + c.w, c.y + c.h]];
+  for (const [fx, fy] of pts) {
+    const dx = fx * S[0] - cx, dy = fy * S[1] - cy;
+    const px = cx + cos * dx + sin * dy, py = cy - sin * dx + cos * dy;
+    if (px < -0.5 || py < -0.5 || px > S[0] + 0.5 || py > S[1] + 0.5) return false;
+  }
+  return c.x >= -1e-6 && c.y >= -1e-6 && c.x + c.w <= 1 + 1e-6 && c.y + c.h <= 1 + 1e-6;
+}
+
+// Largest crop with pixel aspect `ar` centred at (cx, cy) (fractions) that fits.
+function maxCrop(ar, cx, cy, angle) {
+  const S = srcSize();
+  let wpx, hpx;
+  if (ar == null) { wpx = S[0]; hpx = S[1]; } else if (ar >= S[0] / S[1]) { wpx = S[0]; hpx = S[0] / ar; } else { hpx = S[1]; wpx = S[1] * ar; }
+  const make = (k) => {
+    const w = (wpx * k) / S[0], h = (hpx * k) / S[1];
+    return { x: clamp(cx - w / 2, 0, 1 - w), y: clamp(cy - h / 2, 0, 1 - h), w, h };
+  };
+  let lo = 0.02, hi = 1;
+  if (cropFits(make(1), angle)) return make(1);
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) / 2;
+    if (cropFits(make(mid), angle)) lo = mid; else hi = mid;
+  }
+  return make(lo);
+}
+
+function currentAspectPx(c) {
+  const S = srcSize();
+  return aspectValue(state.params.aspect) ?? (c.w * S[0]) / (c.h * S[1]);
+}
+
+function refitCropForAngle() {
+  const c = cropOf(state.params);
+  const ar = currentAspectPx(c);
+  // Re-maximise around the current centre so straightening back to 0° restores the frame.
+  state.params.crop = maxCrop(ar, c.x + c.w / 2, c.y + c.h / 2, state.params.angle || 0);
+}
+
+function setAspect(id) {
+  const S = srcSize();
+  let a = id;
+  if (id !== 'free' && id !== 'original') {
+    const [w, h] = id.split(':').map(Number);
+    // Follow the photo's orientation by default.
+    a = (S[0] >= S[1]) === (w >= h) ? `${w}:${h}` : `${h}:${w}`;
+  }
+  state.params.aspect = a;
+  const c = cropOf(state.params);
+  state.params.crop = maxCrop(aspectValue(a), c.x + c.w / 2, c.y + c.h / 2, state.params.angle || 0);
+  syncAll(); requestRender(); commit();
+}
+$('btnFlipAspect').addEventListener('click', () => {
+  const a = state.params.aspect;
+  let next;
+  if (!a || a === 'free' || a === 'original') {
+    const c = cropOf(state.params), S = srcSize();
+    const ar = (c.h * S[1]) / (c.w * S[0]);
+    state.params.aspect = 'free';
+    state.params.crop = maxCrop(ar, c.x + c.w / 2, c.y + c.h / 2, state.params.angle || 0);
+    syncAll(); requestRender(); commit();
+    return;
+  }
+  const [w, h] = a.split(':');
+  next = `${h}:${w}`;
+  state.params.aspect = next;
+  const c = cropOf(state.params);
+  state.params.crop = maxCrop(aspectValue(next), c.x + c.w / 2, c.y + c.h / 2, state.params.angle || 0);
+  syncAll(); requestRender(); commit();
+});
+$('btnResetCrop').addEventListener('click', () => {
+  state.params.crop = { ...FULL_CROP };
+  state.params.angle = 0;
+  state.params.aspect = 'free';
+  syncAll(); requestRender(); commit();
+});
+
+// Dragging the crop box.
+(() => {
+  const box = $('cropBox');
+  let drag = null;
+  box.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    box.setPointerCapture(e.pointerId);
+    drag = { handle: e.target.dataset.h || 'move', x: e.clientX, y: e.clientY, crop: { ...cropOf(state.params) }, rect: imageRect(lastMargins) };
+  });
+  box.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = (e.clientX - drag.x) / drag.rect.width, dy = (e.clientY - drag.y) / drag.rect.height;
+    const c0 = drag.crop, angle = state.params.angle || 0;
+    let c;
+    if (drag.handle === 'move') {
+      c = { ...c0, x: clamp(c0.x + dx, 0, 1 - c0.w), y: clamp(c0.y + dy, 0, 1 - c0.h) };
+      if (!cropFits(c, angle)) return;
+    } else {
+      // Resize from a corner, keeping the opposite corner fixed.
+      const left = drag.handle.includes('w'), top = drag.handle.includes('n');
+      const ax = left ? c0.x + c0.w : c0.x, ay = top ? c0.y + c0.h : c0.y;
+      let w = Math.max(0.05, c0.w + (left ? -dx : dx));
+      let h = Math.max(0.05, c0.h + (top ? -dy : dy));
+      const ar = aspectValue(state.params.aspect);
+      const S = srcSize();
+      if (ar != null) h = (w * S[0]) / ar / S[1];
+      const make = (k) => {
+        const ww = w * k, hh = h * k;
+        return { x: left ? ax - ww : ax, y: top ? ay - hh : ay, w: ww, h: hh };
+      };
+      c = make(1);
+      if (!cropFits(c, angle)) {
+        let lo = 0, hi = 1;
+        for (let i = 0; i < 20; i++) { const mid = (lo + hi) / 2; if (cropFits(make(mid), angle)) lo = mid; else hi = mid; }
+        c = make(lo);
+        if (c.w < 0.05) return;
+      }
+    }
+    state.params.crop = c;
+    placeOverlays();
+  });
+  const end = () => { if (drag) { drag = null; requestRender(); commit(); } };
+  box.addEventListener('pointerup', end);
+  box.addEventListener('pointercancel', end);
+})();
 
 // ---------------------------------------------------------------- photos
 function previewEdge() {
@@ -253,7 +562,18 @@ function previewEdge() {
   return Math.max(1400, Math.min(2560, Math.round(screen)));
 }
 
-async function openPhoto(item) {
+function closeVideo() {
+  if (state.video) { state.video.close(); state.video = null; }
+  $('viewer').classList.remove('video');
+  $('videoView').hidden = true;
+}
+
+async function openItem(item) {
+  if (isVideo(item.name)) return openVideo(item);
+  return openPhoto(item);
+}
+
+async function openPhoto(item, { keepLibrary = false } = {}) {
   busy('Reading ' + item.name + '…');
   try {
     const bytes = item.file
@@ -267,13 +587,19 @@ async function openPhoto(item) {
     const preview = fit(decoded, previewEdge());
     const small = fit(preview, 240);
 
+    closeVideo();
+    if (state.zoom) setZoom(false);
     engine.release(state.src);
     engine.release(state.thumbSrc);
     engine.setSeed(item.name);
     state.src = engine.upload(preview);
     state.thumbSrc = engine.upload(small);
     const refH = decoded.full ? decoded.full.h : decoded.height;
-    state.photo = { ...item, bytes, kind, decoded: kind === 'raw' ? null : decoded, refH, meta: decoded.meta || {}, previewImg: preview };
+    const date = decoded.meta?.date || (item.mtime ? new Date(item.mtime) : item.file?.lastModified ? new Date(item.file.lastModified) : null);
+    state.photo = {
+      ...item, bytes, kind, decoded: kind === 'raw' ? null : decoded, refH,
+      meta: decoded.meta || {}, previewImg: preview, date, full: null,
+    };
     const saved = await loadEdit(item);
     state.params = saved || defaultParams(state.params.stock);
     if (!saved && kind === 'raw') {
@@ -281,21 +607,23 @@ async function openPhoto(item) {
       const ev = autoExposure(preview, engine.baseline);
       state.params.exposure = Math.round(Math.max(-1, Math.min(1, ev * 0.6)) * 20) / 20;
     }
+    resetHistory();
 
     $('fileName').textContent = item.name;
     const m = state.photo.meta;
     $('fileMeta').textContent = [m.camera, m.focal, m.aperture, m.shutter, m.iso].filter(Boolean).join('  ');
     $('viewer').classList.add('has-image');
-    $('btnExport').disabled = false;
-    $('btnCompare').disabled = false;
+    for (const id of ['btnExport', 'btnCompare', 'btnZoom']) $(id).disabled = false;
     document.querySelectorAll('.lib-item').forEach((el) => el.classList.toggle('current', el.dataset.path === item.path));
     syncAll();
     drawView();
     scheduleThumbs(50);
-    if (window.matchMedia('(max-width: 860px)').matches) $('library').hidden = true;
+    if (!keepLibrary && window.matchMedia('(max-width: 860px)').matches) $('library').hidden = true;
+    return true;
   } catch (e) {
     console.error(e);
     toast(`Could not open ${item.name}: ${e.message}`, true, 6000);
+    return false;
   } finally {
     busy(null);
   }
@@ -303,27 +631,44 @@ async function openPhoto(item) {
 
 $('fileInput').addEventListener('change', (e) => {
   const f = e.target.files[0];
-  if (f) openPhoto({ name: f.name, file: f, path: null });
+  if (f) openItem({ name: f.name, file: f, path: null });
   e.target.value = '';
 });
-
-// Drag and drop on desktop.
 $('viewer').addEventListener('dragover', (e) => { e.preventDefault(); });
 $('viewer').addEventListener('drop', (e) => {
   e.preventDefault();
   const f = e.dataTransfer.files[0];
-  if (f) openPhoto({ name: f.name, file: f, path: null });
+  if (f) openItem({ name: f.name, file: f, path: null });
 });
+
+// Full-resolution image, developed once and kept for zoom and export.
+async function ensureFull(fast) {
+  const ph = state.photo;
+  if (ph.kind !== 'raw') return ph.decoded;
+  // A best-quality development serves fast requests too.
+  if (ph.full && (!ph.full.fast || ph.full.fast === fast)) return ph.full.img;
+  const img = await decodeRaw(ph.bytes.slice(0), { half: false, fast });
+  ph.full = { img, fast };
+  return img;
+}
+function devFast() { return (store('filmlab:dev') || 'best') === 'fast'; }
 
 // ---------------------------------------------------------------- edits
 function editKey(item) { return item.path ? null : `filmlab:edit:${item.name}:${item.file?.size}`; }
 
+async function loadEditFor(path) {
+  const res = await fetch('api/edit?path=' + encodeURIComponent(path));
+  return res.ok ? res.json() : null;
+}
+async function saveEditFor(path, params) {
+  await api('edit?path=' + encodeURIComponent(path), { method: 'PUT', body: JSON.stringify(params), headers: { 'Content-Type': 'application/json' } });
+}
+
 async function loadEdit(item) {
   try {
     if (item.path && state.host) {
-      const res = await fetch('api/edit?path=' + encodeURIComponent(item.path));
-      if (res.ok) return { ...defaultParams(), ...(await res.json()) };
-      return null;
+      const saved = await loadEditFor(item.path);
+      return saved ? { ...defaultParams(), ...saved } : null;
     }
     const saved = store(editKey(item));
     return saved ? { ...defaultParams(), ...saved } : null;
@@ -332,43 +677,144 @@ async function loadEdit(item) {
 
 let saveTimer;
 function saveEdit() {
-  if (!state.photo) return;
+  if (!state.photo && !state.video) return;
   clearTimeout(saveTimer);
+  const item = state.video ? state.video.item : state.photo;
+  const params = clone(state.params);
   saveTimer = setTimeout(async () => {
-    const item = state.photo;
-    const body = JSON.stringify(state.params);
     try {
-      if (item.path && state.host) {
-        await api('edit?path=' + encodeURIComponent(item.path), { method: 'PUT', body, headers: { 'Content-Type': 'application/json' } });
-      } else {
-        store(editKey(item), state.params);
-      }
+      if (item.path && state.host) await saveEditFor(item.path, params);
+      else store(editKey(item), params);
     } catch (e) { console.warn('Could not save edit', e); }
   }, 600);
 }
 
-// ---------------------------------------------------------------- compare
+// ---------------------------------------------------------------- compare & split
 function setCompare(on) {
-  if (!state.src) return;
+  if (!state.src || state.compare === on) return;
   state.compare = on;
   $('compareTag').hidden = !on;
-  $('btnCompare').classList.toggle('active', on);
   requestRender();
 }
-const cmp = $('btnCompare');
-cmp.addEventListener('pointerdown', () => setCompare(true));
-['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => cmp.addEventListener(ev, () => state.compare && setCompare(false)));
+$('btnCompare').addEventListener('click', () => {
+  state.split = state.split == null ? 0.5 : null;
+  $('btnCompare').classList.toggle('active', state.split != null);
+  requestRender();
+});
+(() => {
+  const line = $('splitLine');
+  let dragging = false;
+  line.addEventListener('pointerdown', (e) => { dragging = true; line.setPointerCapture(e.pointerId); e.stopPropagation(); });
+  line.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const r = imageRect(lastMargins), sr = $('stage').getBoundingClientRect();
+    state.split = clamp((e.clientX - sr.left - r.left) / r.width, 0, 1);
+    requestRender();
+  });
+  const end = () => { dragging = false; };
+  line.addEventListener('pointerup', end);
+  line.addEventListener('pointercancel', end);
+})();
 let holdTimer;
-view.addEventListener('pointerdown', () => { holdTimer = setTimeout(() => setCompare(true), 280); });
+view.addEventListener('pointerdown', () => { if (!state.cropMode) holdTimer = setTimeout(() => setCompare(true), 280); });
 ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => view.addEventListener(ev, () => {
   clearTimeout(holdTimer);
-  if (state.compare) setCompare(false);
+  setCompare(false);
 }));
+view.addEventListener('dblclick', (e) => {
+  if (state.cropMode || !state.src) return;
+  const r = view.getBoundingClientRect();
+  const m = lastMargins;
+  const fx = ((e.clientX - r.left) / r.width * view.width - m.l) / (view.width - m.l - m.r);
+  const fy = ((e.clientY - r.top) / r.height * view.height - m.t) / (view.height - m.t - m.b);
+  setZoom(true, clamp(fx, 0, 1), clamp(fy, 0, 1));
+});
 window.addEventListener('keydown', (e) => {
   if (e.target.matches('input[type="text"]')) return;
   if (e.key === 'c' && !e.repeat) setCompare(true);
+  if (e.key === 'z' && !e.ctrlKey && !e.metaKey && !e.repeat && state.src) setZoom(!state.zoom);
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); stepHistory(e.shiftKey ? 1 : -1); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); stepHistory(1); }
 });
 window.addEventListener('keyup', (e) => { if (e.key === 'c') setCompare(false); });
+
+// ---------------------------------------------------------------- 1:1 zoom
+const zoomCanvas = $('zoomView');
+async function setZoom(on, fx = 0.5, fy = 0.5) {
+  if (!on) {
+    state.zoom = null;
+    $('viewer').classList.remove('zooming');
+    zoomCanvas.hidden = true;
+    $('zoomTag').hidden = true;
+    $('btnZoom').classList.remove('active');
+    requestRender();
+    return;
+  }
+  if (!state.photo) return;
+  try {
+    if (state.photo.kind === 'raw' && !state.photo.full) {
+      busy('Developing at full size for 1:1 zoom (once per photo)…', { clock: true });
+      await nextFrame();
+    }
+    const full = await ensureFull(devFast());
+    const out = outputSize(state.params, full.width, full.height);
+    state.zoom = { cx: fx * out.w, cy: fy * out.h };
+    $('viewer').classList.add('zooming');
+    zoomCanvas.hidden = false;
+    $('zoomTag').hidden = false;
+    $('btnZoom').classList.add('active');
+    drawZoom();
+  } catch (e) {
+    toast('Could not zoom: ' + e.message, true);
+  } finally {
+    busy(null);
+  }
+}
+$('btnZoom').addEventListener('click', () => setZoom(!state.zoom));
+
+function drawZoom() {
+  const ph = state.photo;
+  const full = ph.kind === 'raw' ? ph.full?.img : ph.decoded;
+  if (!full) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = Math.min(2048, Math.round(zoomCanvas.clientWidth * dpr));
+  const H = Math.min(2048, Math.round(zoomCanvas.clientHeight * dpr));
+  if (!W || !H) return;
+  if (zoomCanvas.width !== W || zoomCanvas.height !== H) { zoomCanvas.width = W; zoomCanvas.height = H; }
+  const out = outputSize(state.params, full.width, full.height);
+  const z = state.zoom;
+  z.cx = clamp(z.cx, Math.min(W / 2, out.w / 2), Math.max(out.w - W / 2, out.w / 2));
+  z.cy = clamp(z.cy, Math.min(H / 2, out.h / 2), Math.max(out.h - H / 2, out.h / 2));
+  const rect = {
+    x: Math.max(0, Math.round(z.cx - W / 2)), y: Math.max(0, Math.round(z.cy - H / 2)),
+  };
+  rect.w = Math.min(W, out.w - rect.x);
+  rect.h = Math.min(H, out.h - rect.y);
+  const p = state.compare ? neutralOf(state.params) : state.params;
+  const img = engine.renderRegion(full, state.src, p, ph.refH, rect);
+  const ctx = zoomCanvas.getContext('2d');
+  ctx.fillStyle = '#0d0c0b';
+  ctx.fillRect(0, 0, W, H);
+  ctx.putImageData(img, Math.round((W - rect.w) / 2), Math.round((H - rect.h) / 2));
+}
+(() => {
+  let drag = null;
+  zoomCanvas.addEventListener('pointerdown', (e) => {
+    zoomCanvas.setPointerCapture(e.pointerId);
+    drag = { x: e.clientX, y: e.clientY, cx: state.zoom.cx, cy: state.zoom.cy };
+  });
+  zoomCanvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    state.zoom.cx = drag.cx - (e.clientX - drag.x) * dpr;
+    state.zoom.cy = drag.cy - (e.clientY - drag.y) * dpr;
+    requestRender();
+  });
+  const end = () => { drag = null; };
+  zoomCanvas.addEventListener('pointerup', end);
+  zoomCanvas.addEventListener('pointercancel', end);
+  zoomCanvas.addEventListener('dblclick', () => setZoom(false));
+})();
 
 // ---------------------------------------------------------------- light
 $('btnAuto').addEventListener('click', () => {
@@ -376,11 +822,11 @@ $('btnAuto').addEventListener('click', () => {
   const img = state.photo.previewImg;
   const ev = img.kind === 'linear16' ? autoExposure(img, engine.baseline) : 0;
   setParam('exposure', Math.round(ev * 20) / 20);
-  scheduleThumbs(); saveEdit();
+  scheduleThumbs(); commit();
 });
 $('btnResetLight').addEventListener('click', () => {
   for (const s of SLIDERS.light) setParam(s.key, defaultFor(s.key));
-  scheduleThumbs(); saveEdit();
+  scheduleThumbs(); commit();
 });
 
 // ---------------------------------------------------------------- recipes & presets
@@ -398,12 +844,20 @@ async function loadRecipes() {
     b.title = 'Apply this recipe';
     b.addEventListener('click', () => {
       state.params = paramsFromRecipe(r.settings, state.params);
-      syncAll(); requestRender(); scheduleThumbs(); saveEdit();
+      syncAll(); requestRender(); scheduleThumbs(); commit();
       toast(`Applied ${r.name}`);
     });
     host.appendChild(b);
   }
   $('recipeGroup').hidden = state.recipes.length === 0;
+}
+
+// Settings that belong to one photo and are not part of a "look".
+const PER_PHOTO = ['crop', 'angle', 'aspect', 'exposure', 'touched'];
+function lookOf(p) {
+  const out = clone(p);
+  for (const k of PER_PHOTO) delete out[k];
+  return out;
 }
 
 async function loadPresets() {
@@ -434,27 +888,28 @@ function renderPresets() {
         await savePresets();
         return;
       }
-      state.params = { ...defaultParams(), ...pr.params };
-      syncAll(); requestRender(); scheduleThumbs(); saveEdit();
+      state.params = { ...defaultParams(), ...lookOf(pr.params), ...pick(state.params, PER_PHOTO) };
+      syncAll(); requestRender(); scheduleThumbs(); commit();
     });
     host.appendChild(b);
   });
+}
+function pick(o, keys) {
+  const out = {};
+  for (const k of keys) if (o[k] !== undefined) out[k] = clone(o[k]);
+  return out;
 }
 $('btnSavePreset').addEventListener('click', async () => {
   const name = $('presetName').value.trim();
   if (!name) { $('presetName').focus(); return; }
   const existing = state.presets.findIndex((p) => p.name.toLowerCase() === name.toLowerCase());
-  const entry = { name, params: { ...state.params } };
+  const entry = { name, params: lookOf(state.params) };
   if (existing >= 0) state.presets[existing] = entry; else state.presets.push(entry);
   $('presetName').value = '';
   renderPresets();
   await savePresets();
   toast(`Saved “${name}”`);
 });
-
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
 
 // ---------------------------------------------------------------- library
 const ICON_DIR = '<svg viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/></svg>';
@@ -466,6 +921,7 @@ async function openDir(dir) {
   $('libNote').textContent = 'Loading…';
   try {
     const data = await (await api('list?dir=' + encodeURIComponent(dir))).json();
+    state.entries = data.entries;
     const crumbs = $('crumbs');
     crumbs.innerHTML = '';
     const parts = data.dir ? data.dir.split('/') : [];
@@ -489,19 +945,24 @@ async function openDir(dir) {
         b.addEventListener('click', () => openDir(e.path));
       } else {
         const ext = e.name.split('.').pop().toUpperCase();
+        const vid = isVideo(e.name);
         const raw = kindOf(e.name) === 'raw';
-        b.innerHTML = `<img loading="lazy" alt="" src="api/thumb?path=${encodeURIComponent(e.path)}&m=${e.mtime}">`
-          + `<span class="badge${raw ? ' raw' : ''}">${escapeHtml(ext)}</span>`
+        b.innerHTML = (vid ? '' : `<img loading="lazy" alt="" src="api/thumb?path=${encodeURIComponent(e.path)}&m=${e.mtime}">`)
+          + `<span class="badge${raw ? ' raw' : vid ? ' video' : ''}">${escapeHtml(ext)}</span>`
           + `<span class="name">${escapeHtml(e.name.replace(/\.[^.]+$/, ''))}</span>`;
         b.title = e.name;
-        b.querySelector('img').addEventListener('error', (ev) => ev.target.remove());
-        b.addEventListener('click', () => openPhoto({ name: e.name, path: e.path }));
+        b.querySelector('img')?.addEventListener('error', (ev) => ev.target.remove());
+        b.addEventListener('click', () => {
+          if (state.select.on) { toggleSelected(e.path, b); return; }
+          openItem({ name: e.name, path: e.path, mtime: e.mtime });
+        });
         if (state.photo?.path === e.path) b.classList.add('current');
+        if (state.select.paths.has(e.path)) b.classList.add('selected');
       }
       grid.appendChild(b);
     }
     const n = data.entries.filter((e) => e.type !== 'dir').length;
-    $('libNote').textContent = n ? '' : (data.entries.length ? '' : 'No photos in this folder.');
+    $('libNote').textContent = data.entries.length ? '' : 'No photos in this folder.';
     if (data.truncated) $('libNote').textContent = `Showing the newest ${n} photos.`;
   } catch (e) {
     $('libNote').textContent = 'Could not list photos: ' + e.message;
@@ -515,24 +976,79 @@ $('btnLibrary').addEventListener('click', () => {
 });
 $('btnLibClose').addEventListener('click', () => { $('library').hidden = true; });
 
+// ---------------------------------------------------------------- batch
+function setSelecting(on) {
+  state.select.on = on;
+  if (!on) state.select.paths.clear();
+  $('library').classList.toggle('selecting', on);
+  $('btnSelect').textContent = on ? 'Done' : 'Select';
+  $('batchBar').hidden = !on;
+  document.querySelectorAll('.lib-item.selected').forEach((el) => { if (!on) el.classList.remove('selected'); });
+  syncBatch();
+}
+function toggleSelected(path, el) {
+  const s = state.select.paths;
+  if (s.has(path)) s.delete(path); else s.add(path);
+  el.classList.toggle('selected', s.has(path));
+  syncBatch();
+}
+function syncBatch() {
+  const n = state.select.paths.size;
+  $('batchCount').textContent = `${n} selected`;
+  $('btnPasteLook').disabled = n === 0 || !state.photo;
+  $('btnBatchExport').disabled = n === 0;
+}
+$('btnSelect').addEventListener('click', () => setSelecting(!state.select.on));
+$('btnSelectAll').addEventListener('click', () => {
+  for (const e of state.entries) if (e.type !== 'dir' && !isVideo(e.name)) state.select.paths.add(e.path);
+  document.querySelectorAll('.lib-item:not(.dir)').forEach((el) => {
+    if (state.select.paths.has(el.dataset.path)) el.classList.add('selected');
+  });
+  syncBatch();
+});
+$('btnPasteLook').addEventListener('click', async () => {
+  const look = lookOf(state.params);
+  const paths = [...state.select.paths].filter((p) => p !== state.photo?.path);
+  let done = 0;
+  for (const path of paths) {
+    try {
+      const own = (await loadEditFor(path)) || {};
+      await saveEditFor(path, { ...defaultParams(), ...own, ...look, ...pick(own, PER_PHOTO) });
+      done++;
+    } catch (e) { console.warn(e); }
+  }
+  toast(`Pasted the look onto ${done} photo${done === 1 ? '' : 's'}.`);
+});
+$('btnBatchExport').addEventListener('click', () => {
+  const items = state.entries.filter((e) => state.select.paths.has(e.path) && !isVideo(e.name));
+  openExportDialog(items);
+});
+
 // ---------------------------------------------------------------- export
 const dlg = $('exportDialog');
-$('btnExport').addEventListener('click', () => {
-  if (!exporting) {
-    $('exStatus').textContent = state.photo.kind === 'raw'
-      ? 'Full resolution develops the RAW again at full size, which can take a few minutes on a phone.'
-        + (IN_APP ? ' You can leave the app: the notification shows how far it has got.' : '')
-      : '';
-    dlg.querySelector('.progress').hidden = true;
-    $('exTime').textContent = '';
-  }
+let batchItems = null;
+function openExportDialog(items = null) {
+  if (exporting) { dlg.showModal(); return; }
+  batchItems = items;
+  const raw = items ? items.some((e) => kindOf(e.name) === 'raw') : state.photo?.kind === 'raw';
+  $('exTitle').textContent = items ? `Export ${items.length} photo${items.length === 1 ? '' : 's'}` : state.video ? 'Export video' : 'Export';
+  $('exDevRow').hidden = !raw;
+  $('exDev').value = store('filmlab:dev') || 'best';
+  $('exStatus').textContent = raw
+    ? 'Full resolution develops the RAW again at full size, which can take a few minutes on a phone.'
+      + (IN_APP ? ' You can leave the app: the notification shows how far it has got.' : '')
+    : '';
+  dlg.querySelector('.progress').hidden = true;
+  $('exTime').textContent = '';
   dlg.showModal();
-});
+}
+$('btnExport').addEventListener('click', () => openExportDialog(null));
 $('exQuality').addEventListener('input', (e) => { $('exQOut').textContent = e.target.value; });
+$('exDev').addEventListener('change', (e) => store('filmlab:dev', e.target.value));
 
-function exportName() {
-  const base = state.photo.name.replace(/\.[^.]+$/, '');
-  const stock = STOCK_BY_ID[state.params.stock]?.name.replace(/[^\w]+/g, '-').replace(/^-|-$/g, '') || 'film';
+function exportName(name = state.photo.name, params = state.params) {
+  const base = name.replace(/\.[^.]+$/, '');
+  const stock = STOCK_BY_ID[params.stock]?.name.replace(/[^\w]+/g, '-').replace(/^-|-$/g, '') || 'film';
   return `${base}_${stock}.jpg`;
 }
 
@@ -540,27 +1056,19 @@ function exportName() {
 // LibRaw reports no progress while it develops, so that stage is estimated from
 // how long earlier exports took on this device (seconds per megapixel), kept in
 // localStorage. Until there is a measurement the bar runs without a percentage.
-const STAGES = [
-  // key, share of the bar (sums to 1)
-  ['develop', 0.55], ['render', 0.25], ['encode', 0.15], ['save', 0.05],
-];
-
-function fmtTime(sec) {
-  sec = Math.max(0, Math.round(sec));
-  const m = Math.floor(sec / 60), s = sec % 60;
-  return m ? `${m} min ${String(s).padStart(2, '0')} s` : `${s} s`;
-}
+const STAGES = [['develop', 0.55], ['render', 0.25], ['encode', 0.15], ['save', 0.05]];
 
 class ExportJob {
-  constructor(name, profile, megapixels) {
+  constructor(name, profile, megapixels, batch) {
     this.name = name;
     this.profile = profile;           // e.g. "raf-full", "raw-half", "image"
     this.mp = megapixels;
+    this.batch = batch;               // { index, count } or null
     this.rates = store('filmlab:exportRates') || {};
     this.t0 = performance.now();
     this.times = {};
     this.stage = null;
-    this.fraction = 0;                // real progress inside the stage, when known
+    this.fraction = 0;
     this.label = '';
     this.timer = setInterval(() => this.update(), 500);
     this.lastSent = 0;
@@ -577,13 +1085,13 @@ class ExportJob {
     this.stage = stage;
     this.stageStart = performance.now();
     this.fraction = 0;
-    this.label = label;
+    this.label = this.batch ? `Photo ${this.batch.index + 1} of ${this.batch.count}: ${label}` : label;
     this.update(true);
   }
 
   progress(f) { this.fraction = f; this.update(); }
 
-  // Overall fraction 0..1, or null when it can't be estimated yet.
+  // Overall fraction 0..1 for this photo, or null when it can't be estimated yet.
   overall() {
     let done = 0;
     for (const [key, share] of STAGES) {
@@ -614,22 +1122,24 @@ class ExportJob {
         if (exp) left += exp; else if (key !== 'save') unknown = true;
       }
     }
-    return unknown ? null : left;
+    if (unknown) return null;
+    // In a batch, assume the remaining photos take about as long as this one.
+    if (this.batch && this.batch.perPhoto) left += this.batch.perPhoto * (this.batch.count - this.batch.index - 1);
+    return left;
   }
 
   update(force) {
-    const elapsed = (performance.now() - this.t0) / 1000;
-    const f = this.overall();
+    const elapsed = (performance.now() - (this.batch?.t0 ?? this.t0)) / 1000;
+    let f = this.overall();
+    if (f != null && this.batch) f = (this.batch.index + f) / this.batch.count;
     const left = this.remaining();
-    const bar = $('exBar');
     const prog = dlg.querySelector('.progress');
     prog.classList.toggle('indeterminate', f == null);
-    if (f != null) bar.style.width = `${Math.max(2, f * 100).toFixed(1)}%`;
+    if (f != null) $('exBar').style.width = `${Math.max(2, f * 100).toFixed(1)}%`;
     const pct = f == null ? '' : `${Math.round(f * 100)} %  ·  `;
     const eta = left == null ? 'first export at this size, timing it' : `about ${fmtTime(left)} left`;
     $('exStatus').textContent = this.label;
     $('exTime').textContent = `${pct}${fmtTime(elapsed)} so far  ·  ${eta}`;
-    // Tell the app, which shows it in a notification (throttled to once a second).
     const now = performance.now();
     if (state.host && (force || now - this.lastSent > 1000)) {
       this.lastSent = now;
@@ -637,7 +1147,7 @@ class ExportJob {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          state: 'working', name: this.name, label: this.label,
+          state: 'working', name: this.batch ? `${this.batch.count} photos` : this.name, label: this.label,
           percent: f == null ? null : Math.round(f * 100),
           remaining: left == null ? null : Math.round(left),
         }),
@@ -645,7 +1155,8 @@ class ExportJob {
     }
   }
 
-  finish(ok, message) {
+  // Records timings; returns seconds taken.
+  end(ok) {
     clearInterval(this.timer);
     if (this.stage) this.times[this.stage] = (performance.now() - this.stageStart) / 1000;
     if (ok) {
@@ -657,95 +1168,149 @@ class ExportJob {
         }
       }
       store('filmlab:exportRates', this.rates);
-      $('exBar').style.width = '100%';
     }
-    dlg.querySelector('.progress').classList.remove('indeterminate');
-    $('exStatus').textContent = message;
-    $('exTime').textContent = `Took ${fmtTime((performance.now() - this.t0) / 1000)}.`;
-    if (state.host) {
-      fetch('api/progress', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ state: ok ? 'done' : 'failed', name: this.name, label: message }),
-      }).catch(() => {});
-    }
+    return (performance.now() - this.t0) / 1000;
+  }
+}
+
+function finishMessage(ok, message, name, t0) {
+  dlg.querySelector('.progress').classList.remove('indeterminate');
+  if (ok) $('exBar').style.width = '100%';
+  $('exStatus').textContent = message;
+  $('exTime').textContent = `Took ${fmtTime((performance.now() - t0) / 1000)}.`;
+  if (state.host) {
+    fetch('api/progress', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ state: ok ? 'done' : 'failed', name, label: message }),
+    }).catch(() => {});
   }
 }
 
 let exporting = false;
-async function renderExport(job) {
-  const maxEdge = parseInt($('exSize').value, 10) || 0;
-  const q = parseInt($('exQuality').value, 10) / 100;
 
-  let full;
+function exportPlan() {
+  const maxEdge = parseInt($('exSize').value, 10) || 0;
   const ph = state.photo;
+  const c = cropOf(state.params);
+  const refW = ph.refH * (ph.previewImg.width / ph.previewImg.height);
+  // Long edge of the cropped photo at full size; a half-size development gives half that.
+  const fullLongOut = Math.max(c.w * refW, c.h * ph.refH);
+  const needFull = ph.kind === 'raw' && (!maxEdge || maxEdge > fullLongOut / 2);
+  const fast = $('exDev').value === 'fast';
+  const fuji = /\.raf$/i.test(ph.name);
+  const mp = (refW * ph.refH) / 1e6;
+  const profile = ph.kind !== 'raw' ? 'image' : `${fuji ? 'raf' : 'raw'}-${needFull ? (fast ? 'fast' : 'full') : 'half'}`;
+  return { maxEdge, needFull, fast, profile, mp };
+}
+
+async function renderExport(job, plan) {
+  const q = parseInt($('exQuality').value, 10) / 100;
+  const ph = state.photo;
+  let full;
   if (ph.kind === 'raw') {
-    const halfLong = Math.max(ph.previewImg.width, ph.previewImg.height);
-    const needFull = !maxEdge || maxEdge > halfLong * 1.9;
-    job.begin('develop', needFull ? 'Developing the RAW at full size…' : 'Developing the RAW…');
+    const cached = ph.full && (!ph.full.fast || ph.full.fast === plan.fast);
+    job.begin('develop', plan.needFull
+      ? (cached ? 'Using the full-size development…' : 'Developing the RAW at full size…')
+      : 'Developing the RAW…');
     await nextFrame();
-    full = await decodeRaw(ph.bytes.slice(0), { half: !needFull });
+    full = plan.needFull ? await ensureFull(plan.fast) : await decodeRaw(ph.bytes.slice(0), { half: true });
   } else {
     job.begin('develop', 'Preparing…');
     full = ph.decoded;
   }
-  if (maxEdge) full = fit(full, maxEdge);
-  job.begin('render', `Rendering ${full.width} × ${full.height}…`);
+  if (plan.maxEdge) {
+    const out = outputSize(state.params, full.width, full.height);
+    const k = plan.maxEdge / Math.max(out.w, out.h);
+    if (k < 1) full = fit(full, Math.round(Math.max(full.width, full.height) * k));
+  }
+  const out = outputSize(state.params, full.width, full.height);
+  job.begin('render', `Rendering ${out.w} × ${out.h}…`);
 
-  const m = frameMargins(state.params.frame, full.width, full.height);
-  const out = document.createElement('canvas');
-  out.width = full.width + m.l + m.r;
-  out.height = full.height + m.t + m.b;
-  const ctx = out.getContext('2d');
+  const m = frameMargins(state.params.frame, out.w, out.h);
+  const canvas = document.createElement('canvas');
+  canvas.width = out.w + m.l + m.r;
+  canvas.height = out.h + m.t + m.b;
+  const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('This device cannot hold an image this large. Choose a smaller size.');
   await engine.renderTiles(full, state.src, state.params, ph.refH, (img, x, y) => ctx.putImageData(img, m.l + x, m.t + y),
     (f) => job.progress(f));
-  drawFrame(ctx, state.params.frame, full.width, full.height, frameOpts());
+  drawFrame(ctx, state.params.frame, out.w, out.h, frameOpts());
   job.begin('encode', 'Encoding JPEG…');
-  const blob = await new Promise((res) => out.toBlob(res, 'image/jpeg', q));
+  const blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', q));
   if (!blob) throw new Error('This device ran out of memory encoding the JPEG. Choose a smaller size.');
   requestRender();
   return blob;
 }
 
-function exportProfile() {
-  const maxEdge = parseInt($('exSize').value, 10) || 0;
-  const ph = state.photo;
-  if (ph.kind !== 'raw') return { profile: 'image', mp: (ph.decoded.width * ph.decoded.height) / 1e6 };
-  const halfLong = Math.max(ph.previewImg.width, ph.previewImg.height);
-  const full = !maxEdge || maxEdge > halfLong * 1.9;
-  const fuji = /\.raf$/i.test(ph.name);
-  const refW = ph.refH * (ph.previewImg.width / ph.previewImg.height);
-  const mp = (refW * ph.refH) / 1e6;
-  return { profile: `${fuji ? 'raf' : 'raw'}-${full ? 'full' : 'half'}`, mp };
+async function deliver(blob, name, dest, job) {
+  if (dest === 'host') {
+    job.begin('save', 'Saving…');
+    const res = await api('export?name=' + encodeURIComponent(name), { method: 'POST', body: blob, headers: { 'Content-Type': 'image/jpeg' } });
+    return `Saved ${name} to ${(await res.json()).savedTo}.`;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  return `Downloaded ${name} (${(blob.size / 1e6).toFixed(1)} MB).`;
 }
 
 async function doExport(dest) {
   if (exporting) return;
   exporting = true;
   [$('btnDownload'), $('btnSaveHost')].forEach((b) => { b.disabled = true; });
-  const name = exportName();
-  const { profile, mp } = exportProfile();
-  const job = new ExportJob(name, profile, mp);
+  const t0 = performance.now();
   try {
-    const blob = await renderExport(job);
-    if (dest === 'host') {
-      job.begin('save', 'Saving…');
-      const res = await api('export?name=' + encodeURIComponent(name), { method: 'POST', body: blob, headers: { 'Content-Type': 'image/jpeg' } });
-      const info = await res.json();
-      job.finish(true, `Saved ${name} to ${info.savedTo}.`);
+    if (state.video) {
+      const msg = await state.video.export(state.params, dest, {
+        dialog: dlg, bar: $('exBar'), status: $('exStatus'), time: $('exTime'), host: !!state.host, fmtTime,
+      });
+      finishMessage(true, msg, state.video.item.name, t0);
+    } else if (batchItems) {
+      const items = batchItems;
+      const batch = { index: 0, count: items.length, t0, perPhoto: null };
+      let ok = 0;
+      for (let i = 0; i < items.length; i++) {
+        batch.index = i;
+        const it = items[i];
+        $('exStatus').textContent = `Photo ${i + 1} of ${items.length}: opening ${it.name}…`;
+        if (!(await openPhoto({ name: it.name, path: it.path, mtime: it.mtime }, { keepLibrary: true }))) continue;
+        const plan = exportPlan();
+        const job = new ExportJob(exportName(), plan.profile, plan.mp, batch);
+        try {
+          const blob = await renderExport(job, plan);
+          await deliver(blob, exportName(), dest, job);
+          const took = job.end(true);
+          batch.perPhoto = batch.perPhoto ? (batch.perPhoto + took) / 2 : took;
+          ok++;
+        } catch (e) {
+          job.end(false);
+          console.error(e);
+        }
+        // Free the full-size development before the next photo.
+        if (state.photo) state.photo.full = null;
+      }
+      finishMessage(ok === items.length, `Exported ${ok} of ${items.length} photos.`, `${items.length} photos`, t0);
     } else {
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = name;
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-      job.finish(true, `Downloaded ${name} (${(blob.size / 1e6).toFixed(1)} MB).`);
+      const plan = exportPlan();
+      const name = exportName();
+      const job = new ExportJob(name, plan.profile, plan.mp, null);
+      try {
+        const blob = await renderExport(job, plan);
+        const msg = await deliver(blob, name, dest, job);
+        job.end(true);
+        finishMessage(true, msg, name, t0);
+      } catch (e) {
+        job.end(false);
+        throw e;
+      }
     }
   } catch (e) {
     console.error(e);
-    job.finish(false, 'Export failed: ' + e.message);
+    finishMessage(false, 'Export failed: ' + e.message, state.photo?.name || 'photo', t0);
   } finally {
     exporting = false;
     [$('btnDownload'), $('btnSaveHost')].forEach((b) => { b.disabled = false; });
@@ -754,11 +1319,44 @@ async function doExport(dest) {
 $('btnDownload').addEventListener('click', () => doExport('download'));
 $('btnSaveHost').addEventListener('click', () => doExport('host'));
 
+// ---------------------------------------------------------------- video
+async function openVideo(item) {
+  busy('Opening video…');
+  try {
+    const file = item.file || await (await api('file?path=' + encodeURIComponent(item.path))).blob();
+    closeVideo();
+    if (state.zoom) setZoom(false);
+    engine.release(state.src); state.src = null;
+    engine.release(state.thumbSrc); state.thumbSrc = null;
+    engine.setSeed(item.name);
+    const session = await VideoSession.open(item, file, engine, { videoEl: $('videoView'), canvas: view });
+    state.video = session;
+    state.photo = null;
+    const saved = await loadEdit(item);
+    state.params = saved || defaultParams(state.params.stock);
+    resetHistory();
+    $('fileName').textContent = item.name;
+    $('fileMeta').textContent = session.description;
+    $('viewer').classList.add('has-image');
+    $('btnExport').disabled = false;
+    for (const id of ['btnCompare', 'btnZoom']) $(id).disabled = true;
+    syncAll();
+    requestRender();
+    if (window.matchMedia('(max-width: 860px)').matches) $('library').hidden = true;
+  } catch (e) {
+    console.error(e);
+    toast(`Could not open ${item.name}: ${e.message}`, true, 7000);
+  } finally {
+    busy(null);
+  }
+}
+
 // ---------------------------------------------------------------- start
 async function start() {
   buildStocks();
   buildSliders();
   syncAll();
+  resetHistory();
   try {
     const res = await fetch('api/info');
     if (res.ok) state.host = await res.json();
@@ -774,11 +1372,13 @@ async function start() {
       $('btnOpenLocal').hidden = true;
     }
     $('emptyHint').textContent = IN_APP
-      ? 'Pick a photo from the library.'
+      ? 'Pick a photo or video from the library.'
       : `Pick a photo from the library on your ${state.host.deviceLabel || 'phone'}, or open one from this computer.`;
     const wide = window.matchMedia('(min-width: 861px)').matches;
     if (wide || IN_APP) { $('library').hidden = false; openDir(''); }
     loadRecipes();
+  } else {
+    $('btnSelect').hidden = true;
   }
   loadPresets();
 }
