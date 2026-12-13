@@ -235,7 +235,7 @@ for (const l of LESSONS) {
   const li = document.createElement('li');
   const b = document.createElement('button');
   b.textContent = l.title;
-  b.onclick = () => { $('lessons').close(); location.hash = `lesson=${l.id}`; };
+  b.onclick = () => { $('lessons').close(); if (location.hash === `#${l.id}`) startLesson(l.id); else location.hash = l.id; };
   li.append(b); list.append(li);
 }
 $('lessonsBtn').onclick = () => $('lessons').showModal();
@@ -243,9 +243,13 @@ $('resetSim').onclick = () => { sim = createSim(); draw(); $('lessons').close();
 
 // Links: #lesson=<id> starts a lesson, #part=<id> points at a control.
 function route() {
-  const h = new URLSearchParams(location.hash.slice(1));
-  if (h.get('lesson')) startLesson(h.get('lesson'));
-  else if (h.get('part')) { endLesson(); select(h.get('part'), { move: true }); }
+  // Also accepts a bare name: #erf or #focusmode
+  const raw = location.hash.slice(1);
+  const h = new URLSearchParams(raw);
+  const lessonId = h.get('lesson') || (LESSONS.some((l) => l.id === raw) ? raw : null);
+  const partId = h.get('part') || (CONTROLS[raw] ? raw : null);
+  if (lessonId) startLesson(lessonId);
+  else if (partId) { endLesson(); select(partId, { move: true }); }
 }
 addEventListener('hashchange', route);
 

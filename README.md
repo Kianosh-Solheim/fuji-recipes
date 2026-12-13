@@ -94,7 +94,7 @@ The **Camera** tab is a 3D X100VI for learning the camera:
 - **Turn it around** (Back, Front, Top, Left, Right) and tap any button, dial or lever to see its name, where it is and what it does.
 - **A working screen and viewfinder:** the buttons change what the simulated screen shows: the menus (IMAGE QUALITY, AF/MF, SHOOTING …), the Q menu, playback, focus check zoom, and the optical viewfinder with the electronic rangefinder corner.
 - **Lessons** highlight the control to use at each step and move on when you've done it. *Show me* does the next step for you. Lessons so far: big focus point on an eye, zoom in to check focus, check focus after the shot, electronic rangefinder, face/eye detection, manual focus, the Q menu, and a tour of every control.
-- **Links:** `…/guide/?k=…#lesson=erf` starts a lesson, `#part=focusmode` points at a control.
+- **Links:** `…/guide/?k=…#erf` starts a lesson, `#focusmode` points at a control (also `#lesson=…` and `#part=…`).
 
 The model is simplified and button positions are approximate. Menus follow the X100VI manual; parts that aren't simulated say so.
 
