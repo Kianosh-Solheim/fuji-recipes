@@ -53,6 +53,10 @@ class FilmLabServer {
 
   String get localUrl => 'http://127.0.0.1:$port/?k=$key';
   String lanUrl(String ip) => 'http://$ip:$port/?k=$key';
+
+  /// The 3D camera guide, served next to the editor.
+  String get guideUrl => 'http://127.0.0.1:$port/guide/?k=$key';
+  String guideLanUrl(String ip) => 'http://$ip:$port/guide/?k=$key';
   bool get running => _server != null;
 
   Future<void> init() async {
@@ -172,7 +176,8 @@ class FilmLabServer {
     if (path.startsWith('/api/')) {
       await _api(req, path.substring(5));
     } else {
-      await _asset(req, path == '/' ? 'index.html' : path.substring(1));
+      // A folder (e.g. /guide/) serves its index.html.
+      await _asset(req, path.endsWith('/') ? '${path.substring(1)}index.html' : path.substring(1));
     }
   }
 

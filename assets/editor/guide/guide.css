@@ -1,0 +1,93 @@
+:root {
+  --ground: #141210; --surface: #1e1b18; --raised: #27231f; --border: #2c2722;
+  --text: #f2ede6; --muted: #a89f94; --accent: #e0a458; --on-accent: #1a1410; --ok: #58e07a;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--ground); color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+button { font: inherit; color: inherit; background: var(--raised); border: 1px solid var(--border); border-radius: 10px;
+  padding: 8px 12px; cursor: pointer; touch-action: manipulation; }
+button:active { transform: translateY(1px); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .01em; }
+h2 { font-size: 17px; margin: 0 0 4px; font-weight: 650; }
+p { margin: 0 0 8px; }
+
+.bar { display: flex; align-items: center; gap: 10px; padding: 8px 16px; padding-top: max(8px, env(safe-area-inset-top));
+  border-bottom: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; }
+.bar h1 { flex: 1; min-width: 0; }
+.views { display: flex; gap: 4px; overflow-x: auto; max-width: 100%; }
+.views button { padding: 5px 9px; font-size: 13px; border-radius: 8px; }
+.views button.on { border-color: var(--accent); color: var(--accent); }
+.pill { border-radius: 999px; padding: 7px 14px; }
+.strong { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 650; }
+.link { background: none; border: 0; color: var(--accent); padding: 4px 6px; }
+
+.layout { display: block; }
+.stage { position: relative; height: 46vh; min-height: 240px; overflow: hidden;
+  background: radial-gradient(120% 90% at 50% 40%, #2a2622 0%, #141210 70%); }
+#three { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.hint { position: absolute; left: 16px; right: 16px; bottom: 8px; margin: 0; text-align: center; font-size: 12px; color: var(--muted); pointer-events: none; }
+
+.pin { position: absolute; left: 0; top: 0; pointer-events: none; transform: translate(-50%, -50%); }
+.pin .ring { display: block; width: 34px; height: 34px; border-radius: 50%; border: 3px solid var(--accent);
+  box-shadow: 0 0 0 4px rgba(224,164,88,.25); animation: pulse 1.2s ease-in-out infinite; }
+.pin .tag { position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%); white-space: nowrap;
+  background: var(--accent); color: var(--on-accent); font-weight: 650; font-size: 13px; padding: 4px 10px; border-radius: 8px; }
+.pin .tag::after { content: ""; position: absolute; left: 50%; top: 100%; margin-left: -6px; border: 6px solid transparent; border-top-color: var(--accent); }
+.pin.hidden-side .ring { border-style: dashed; opacity: .6; }
+@keyframes pulse { 50% { transform: scale(1.25); box-shadow: 0 0 0 10px rgba(224,164,88,0); } }
+
+.side { display: flex; flex-direction: column; gap: 8px; padding: 8px 16px 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+.screenbox { position: relative; }
+.seg { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
+.seg button { padding: 4px 10px; font-size: 13px; border-radius: 8px; }
+.seg button.on { background: var(--text); color: var(--ground); border-color: var(--text); }
+.seg .mode { margin-left: auto; font-size: 12px; color: var(--muted); }
+#screen { display: block; width: 100%; max-width: 560px; aspect-ratio: 3 / 2; height: auto; border-radius: 10px; background: #000;
+  border: 6px solid #0b0b0c; margin: 0 auto; }
+.toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); max-width: 92%; width: max-content;
+  background: rgba(20,18,16,.94); border: 1px solid var(--accent); color: var(--text); padding: 6px 12px; border-radius: 10px; font-size: 13px; text-align: center; }
+
+.pad { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+.pad button { padding: 6px 9px; font-size: 13px; min-height: 36px; }
+.dpad { display: grid; grid-template-columns: repeat(3, 36px); grid-template-rows: repeat(3, 30px); gap: 2px; }
+.dpad button { padding: 0; min-height: 0; font-size: 12px; }
+.dpad [data-a="stick:up"] { grid-column: 2; grid-row: 1; }
+.dpad [data-a="stick:left"] { grid-column: 1; grid-row: 2; }
+.dpad [data-a="stick:press"] { grid-column: 2; grid-row: 2; }
+.dpad [data-a="stick:right"] { grid-column: 3; grid-row: 2; }
+.dpad [data-a="stick:down"] { grid-column: 2; grid-row: 3; }
+.dial { display: inline-flex; gap: 2px; }
+.pad .flash { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(224,164,88,.35); }
+
+.sheet { display: flex; flex-direction: column; gap: 8px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; }
+.card.lesson { border-color: var(--accent); }
+.card .where { color: var(--muted); font-size: 13px; }
+.row { display: flex; align-items: center; justify-content: space-between; }
+.row.gap { gap: 8px; justify-content: flex-start; flex-wrap: wrap; }
+.step { font-size: 12px; color: var(--accent); font-weight: 650; text-transform: uppercase; letter-spacing: .06em; }
+.step.done::after { content: "  ✓ done"; color: var(--ok); }
+#stepText { font-size: 16px; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+dialog { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 16px; padding: 0; width: min(520px, calc(100% - 32px)); }
+dialog::backdrop { background: rgba(0,0,0,.6); }
+.dlg { padding: 16px; }
+#lessonList { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
+#lessonList button { width: 100%; text-align: left; padding: 10px 12px; }
+.note { color: var(--muted); font-size: 13px; }
+
+@media (min-width: 900px) {
+  html, body { overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  .layout { display: flex; flex: 1; min-height: 0; }
+  .stage { flex: 1 1 auto; height: auto; }
+  .side { width: 460px; flex: 0 0 460px; border-left: 1px solid var(--border); overflow-y: auto; }
+}
+/* On a phone the 3D view stays at the top while the rest scrolls under it */
+@media (max-width: 899px) {
+  .stage { position: sticky; top: 0; z-index: 2; height: 40vh; border-bottom: 1px solid var(--border); }
+}

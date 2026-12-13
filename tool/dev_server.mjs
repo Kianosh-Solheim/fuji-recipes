@@ -156,7 +156,7 @@ http.createServer(async (req, res) => {
       await fs.writeFile(path.join(outDir, name), await body(req));
       return send(200, { savedTo: outDir });
     }
-    const file = path.join(editorDir, p === '/' ? 'index.html' : decodeURIComponent(p));
+    const file = path.join(editorDir, p.endsWith('/') ? decodeURIComponent(p) + 'index.html' : decodeURIComponent(p));
     if (!file.startsWith(editorDir)) return send(403, 'no', 'text/plain');
     return send(200, await fs.readFile(file), TYPES[path.extname(file)] || 'application/octet-stream');
   } catch (e) {

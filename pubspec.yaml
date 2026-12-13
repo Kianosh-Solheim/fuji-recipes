@@ -35,3 +35,5 @@ flutter:
     - assets/editor/vendor/libheif/
     - assets/editor/vendor/mp4/
     - assets/editor/vendor/fonts/
+    - assets/editor/guide/
+    - assets/editor/guide/vendor/

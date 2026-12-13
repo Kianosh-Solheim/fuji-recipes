@@ -5,6 +5,7 @@ import 'package:gal/gal.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'screens/editor_screen.dart';
+import 'screens/guide_screen.dart';
 import 'screens/library_screen.dart';
 import 'services/export_notifier.dart';
 import 'services/film_lab_server.dart';
@@ -59,7 +60,7 @@ class FujiRecipesApp extends StatelessWidget {
   }
 }
 
-/// Two sections: the recipe library and the Film Lab editor.
+/// Three sections: the recipe library, the Film Lab editor and the camera guide.
 class HomeShell extends StatefulWidget {
   final RecipeStore store;
   final FilmLabServer server;
@@ -73,6 +74,7 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   bool _editorOpened = false;
+  bool _guideOpened = false;
 
   @override
   Widget build(BuildContext context) {
@@ -81,6 +83,8 @@ class _HomeShellState extends State<HomeShell> {
         LibraryScreen(store: widget.store),
         // Built on first visit, then kept alive so the editor keeps its photo.
         _editorOpened ? EditorScreen(server: widget.server) : const SizedBox.shrink(),
+        // Also built on first visit, so the 3D view only loads when wanted.
+        _guideOpened ? GuideScreen(server: widget.server) : const SizedBox.shrink(),
       ]),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
@@ -93,10 +97,12 @@ class _HomeShellState extends State<HomeShell> {
             // Asked here, where it makes sense: exports report progress in a notification.
             widget.notifier.requestPermission();
           }
+          if (i == 2) _guideOpened = true;
         }),
         destinations: const [
           NavigationDestination(icon: Icon(Icons.menu_book_outlined), label: 'Recipes'),
           NavigationDestination(icon: Icon(Icons.camera_roll_outlined), label: 'Film Lab'),
+          NavigationDestination(icon: Icon(Icons.photo_camera_outlined), label: 'Camera'),
         ],
       ),
     );
