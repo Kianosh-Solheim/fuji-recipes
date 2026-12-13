@@ -87,6 +87,19 @@ To work on the editor without the app: `node tool/dev_server.mjs ~/Pictures` and
 
 The Android build adds INTERNET, MANAGE_EXTERNAL_STORAGE and cleartext http to the generated manifest with `tool/patch_android.sh` (run in CI after `flutter create`). If you build locally, run it once after `flutter create`.
 
+## Camera guide
+
+The **Camera** tab is a 3D X100VI for learning the camera:
+
+- **Turn it around** (Back, Front, Top, Left, Right) and tap any button, dial or lever to see its name, where it is and what it does.
+- **A working screen and viewfinder:** the buttons change what the simulated screen shows: the menus (IMAGE QUALITY, AF/MF, SHOOTING …), the Q menu, playback, focus check zoom, and the optical viewfinder with the electronic rangefinder corner.
+- **Lessons** highlight the control to use at each step and move on when you've done it. *Show me* does the next step for you. Lessons so far: big focus point on an eye, zoom in to check focus, check focus after the shot, electronic rangefinder, face/eye detection, manual focus, the Q menu, and a tour of every control.
+- **Links:** `…/guide/?k=…#erf` starts a lesson, `#focusmode` points at a control (also `#lesson=…` and `#part=…`).
+
+The model is simplified and button positions are approximate. Menus follow the X100VI manual; parts that aren't simulated say so.
+
+It is a web page in `assets/editor/guide` (three.js, bundled in `guide/vendor`) served by the Film Lab server at `/guide/`, so it opens inside the app on Android, in the browser from the Linux app, and on a computer over Wi-Fi when *Share on Wi-Fi* is on. To work on it without the app: `node tool/dev_server.mjs ~/Pictures` and open http://localhost:8765/guide/.
+
 ## Recipe file format
 
 ```yaml

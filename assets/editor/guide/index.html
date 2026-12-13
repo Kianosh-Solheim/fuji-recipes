@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>X100VI camera guide</title>
+<link rel="stylesheet" href="guide.css">
+</head>
+<body>
+<header class="bar">
+  <button id="lessonsBtn" class="pill strong">Lessons</button>
+  <h1>X100VI guide</h1>
+  <nav class="views" aria-label="Turn the camera">
+    <button data-view="back">Back</button>
+    <button data-view="front">Front</button>
+    <button data-view="top">Top</button>
+    <button data-view="left">Left</button>
+    <button data-view="right">Right</button>
+  </nav>
+</header>
+
+<main class="layout">
+  <section class="stage" id="stage">
+    <canvas id="three"></canvas>
+    <div id="pin" class="pin" hidden><span class="ring"></span><span class="tag"></span></div>
+    <p class="hint" id="hint">Drag to turn · pinch to zoom · tap a button or dial</p>
+  </section>
+
+  <section class="side">
+    <div class="screenbox">
+      <div class="seg" role="tablist">
+        <button id="tabScreen" class="on">Screen</button>
+        <button id="tabFinder">Viewfinder</button>
+        <span class="mode" id="modeLabel"></span>
+      </div>
+      <canvas id="screen" width="960" height="640"></canvas>
+      <div id="toast" class="toast" hidden></div>
+    </div>
+
+    <div id="lessonCard" class="card lesson" hidden>
+      <div class="row"><span class="step" id="stepNo"></span><button id="endLesson" class="link">End</button></div>
+      <h2 id="lessonTitle"></h2>
+      <p id="stepText"></p>
+      <div class="row gap">
+        <button id="prevStep" class="pill">Back</button>
+        <button id="showMe" class="pill strong">Show me</button>
+        <button id="nextStep" class="pill">Skip</button>
+      </div>
+    </div>
+    <div class="pad" id="pad" aria-label="Quick buttons">
+      <button data-a="menuok:press">MENU/OK</button>
+      <button data-a="dispback:press">BACK</button>
+      <span class="dpad">
+        <button data-a="stick:up" aria-label="Lever up">▲</button>
+        <button data-a="stick:left" aria-label="Lever left">◀</button>
+        <button data-a="stick:press" aria-label="Press lever">●</button>
+        <button data-a="stick:right" aria-label="Lever right">▶</button>
+        <button data-a="stick:down" aria-label="Lever down">▼</button>
+      </span>
+      <span class="dial">
+        <button data-a="reardial:ccw" aria-label="Rear dial left">⟲</button>
+        <button data-a="reardial:press">Dial ●</button>
+        <button data-a="reardial:cw" aria-label="Rear dial right">⟳</button>
+      </span>
+      <button data-a="q:press">Q</button>
+      <button data-a="play:press">PLAY</button>
+      <button data-a="shutter:half">Half-press</button>
+      <button data-a="shutter:full" class="strong">Shoot</button>
+    </div>
+
+    <div class="sheet" id="sheet">
+      <div id="partCard" class="card">
+        <h2 id="partName">Tap any part of the camera</h2>
+        <p class="where" id="partWhere">Or open Lessons for step-by-step help.</p>
+        <p id="partWhat"></p>
+        <div id="partActions" class="actions"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog id="lessons">
+  <form method="dialog" class="dlg">
+    <div class="row"><h2>Lessons</h2><button class="link" value="close">Close</button></div>
+    <ul id="lessonList"></ul>
+    <p class="note">The model is simplified and button positions are approximate. Menus follow the X100VI manual; parts that aren’t simulated say so.</p>
+    <button type="button" id="resetSim" class="pill">Reset camera to defaults</button>
+  </form>
+</dialog>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>
