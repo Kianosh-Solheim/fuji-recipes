@@ -1,0 +1,2 @@
+libraw-wasm 1.6.0 (ISC licence), https://github.com/ybouane/LibRaw-Wasm
+LibRaw itself is LGPL-2.1 / CDDL-1.0.

@@ -53,6 +53,54 @@ By default recipes live in the app's private folder, which Syncthing can't reach
 <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 ```
 
+## Film Lab (photo editor)
+
+The **Film Lab** tab develops photos to look like film. It opens Fujifilm RAF and other RAW files (DNG, CR3, NEF, ARW …), HEIC/HEIF and JPEG.
+
+- **Film stocks:** colour negative, cinema, slide and black-and-white looks, plus the Fujifilm simulations. Your recipes appear under *Your recipes*: tapping one applies its film simulation, grain, WB shift, highlights, shadows and colour.
+- **Grain** sized to the full-resolution photo, stronger in the midtones like real film.
+- **Halation and bloom:** the red glow around bright lights, and a softer haze.
+- **Frames:** scan edge, print border or a 35mm strip with sprocket holes.
+- **Crop and straighten** with 3:2, 4:5, 1:1, 16:9 and XPan 65:24 frames.
+- **1:1 zoom** to judge grain and sharpness at full size, and a draggable **before/after split**.
+- **Sharpness and clarity**, **light leaks**, **dust**, and an orange **date stamp**.
+- **Undo/redo**, saved looks, and edits remembered per photo. Original files are never changed.
+- **Batch:** select photos in the library, paste the current look onto them, and export them all.
+- **Video:** opens MOV/MP4 clips, previews the look with moving grain, and exports H.264 MP4 with the sound. Needs a device that can decode the clip (X100VI H.265 4:2:2 10-bit clips may need a computer).
+- **Timeline:** join several clips and photos into one film. Drag clips to reorder, drag their edges to trim, split at the playhead, and put titles (seven open-licence fonts) on their own track. The film exports as one MP4 with all the sound mixed; on the phone it is written in pieces, so long films don't fill memory.
+- **Film effects for video (all off by default):** gate weave, flicker, dirt and scratches, optical sound, 24 fps with 180° shutter blur, roll-end flash, edge falloff, colour fringing, 35mm/16mm/Super 8 formats and cinema frame shapes. F-Log and F-Log2 clips are decoded before the look.
+- **LUT export:** the colour of a look as a 33-point .cube for Rec.709, F-Log or F-Log2 footage.
+- **Export** at full resolution or smaller, with progress and time left (and a notification on Android). A *Fast* RAW development option is about three times quicker for RAF files. On Android exports go to the gallery album *Film Lab*; on Linux to `~/Pictures/Film Lab` (changeable).
+
+### How it runs
+
+The editor is a web page (`assets/editor`, WebGL) served by a small web server inside the app:
+
+- **Android:** it opens in the app itself. Allow *All files access* when asked, since RAW files aren't in Android's photo library.
+- **On your computer:** turn on *Share on Wi-Fi* in Film Lab settings (the tune icon) and open the link shown, e.g. `http://192.168.1.23:8765/?k=ab3xyz`, in Firefox. You browse the phone's photos and save exports back to the phone, or open and download files on the computer. Keep the Film Lab screen open on the phone while you work.
+- **Linux app:** *Open editor* opens it in your browser.
+
+The `k=` key in the link stops other devices on the network from browsing your photos. Sharing is off by default; when it's off the server only answers on the device itself.
+
+RAW decoding uses [LibRaw](https://www.libraw.org/) compiled to WebAssembly ([libraw-wasm](https://github.com/ybouane/LibRaw-Wasm)), and HEIC decoding uses [libheif-js](https://github.com/catdad-experiments/libheif-js). Both are bundled in `assets/editor/vendor`.
+
+To work on the editor without the app: `node tool/dev_server.mjs ~/Pictures` and open http://localhost:8765/.
+
+The Android build adds INTERNET, MANAGE_EXTERNAL_STORAGE and cleartext http to the generated manifest with `tool/patch_android.sh` (run in CI after `flutter create`). If you build locally, run it once after `flutter create`.
+
+## Camera guide
+
+The **Camera** tab is a 3D X100VI for learning the camera:
+
+- **Turn it around** (Back, Front, Top, Left, Right) and tap any button, dial or lever to see its name, where it is and what it does.
+- **A working screen and viewfinder:** the buttons change what the simulated screen shows: the menus (IMAGE QUALITY, AF/MF, SHOOTING …), the Q menu, playback, focus check zoom, and the optical viewfinder with the electronic rangefinder corner.
+- **Lessons** highlight the control to use at each step and move on when you've done it. *Show me* does the next step for you. Lessons so far: big focus point on an eye, zoom in to check focus, check focus after the shot, electronic rangefinder, face/eye detection, manual focus, the Q menu, and a tour of every control.
+- **Links:** `…/guide/?k=…#erf` starts a lesson, `#focusmode` points at a control (also `#lesson=…` and `#part=…`).
+
+The model is simplified and button positions are approximate. Menus follow the X100VI manual; parts that aren't simulated say so.
+
+It is a web page in `assets/editor/guide` (three.js, bundled in `guide/vendor`) served by the Film Lab server at `/guide/`, so it opens inside the app on Android, in the browser from the Linux app, and on a computer over Wi-Fi when *Share on Wi-Fi* is on. To work on it without the app: `node tool/dev_server.mjs ~/Pictures` and open http://localhost:8765/guide/.
+
 ## Send a recipe to the camera (Linux, experimental)
 
 Open a recipe and press the USB button. The app writes the recipe into the custom slot you pick (C1–C7), with the recipe name as the slot name.

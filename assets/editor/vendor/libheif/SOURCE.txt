@@ -1,0 +1,1 @@
+libheif-js 1.23.7 (LGPL-3.0), https://github.com/catdad-experiments/libheif-js

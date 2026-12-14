@@ -1,0 +1,3 @@
+Title fonts, latin subset woff2 files from Fontsource (https://fontsource.org).
+All are licensed under the SIL Open Font License 1.1: Jost, Bebas Neue, Courier Prime,
+Playfair Display, Shrikhand, Libre Baskerville, Caveat.

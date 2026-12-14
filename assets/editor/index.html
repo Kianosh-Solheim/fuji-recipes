@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Film Lab</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="bar">
+  <button id="btnLibrary" class="btn ghost" hidden aria-controls="library" title="Library">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z"/></svg>
+    <span>Library</span>
+  </button>
+  <div class="title">
+    <span class="brand">Film&nbsp;Lab</span>
+    <span id="fileName" class="file"></span>
+    <span id="fileMeta" class="meta"></span>
+  </div>
+  <div class="actions">
+    <label class="btn ghost" id="btnOpenLocal" title="Open a photo or video from this device">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6l2 2h10v10H3z"/></svg>
+      <span>Open</span>
+      <input id="fileInput" type="file" hidden
+        accept="image/*,video/mp4,video/quicktime,.mov,.raf,.dng,.cr2,.cr3,.nef,.nrw,.arw,.orf,.rw2,.pef,.srw,.heic,.heif,.hif,.3fr,.iiq">
+    </label>
+    <button id="btnUndo" class="btn ghost icon" disabled title="Undo (Ctrl+Z)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7H4V2M4.5 7A8 8 0 1 1 4 13" /></svg>
+    </button>
+    <button id="btnRedo" class="btn ghost icon" disabled title="Redo (Ctrl+Shift+Z)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 7h5V2M19.5 7A8 8 0 1 0 20 13" /></svg>
+    </button>
+    <button id="btnZoom" class="btn ghost icon" disabled title="1:1 zoom (Z)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21M8 10.5h5M10.5 8v5"/></svg>
+    </button>
+    <button id="btnCompare" class="btn ghost icon" disabled title="Before/after split (hold C, or hold the photo)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M5 5h5v14H5zM14 5h5v14h-5z"/></svg>
+    </button>
+    <button id="btnExport" class="btn primary" disabled>Export</button>
+  </div>
+</header>
+
+<main>
+  <aside id="library" class="library" hidden>
+    <div class="lib-head">
+      <nav id="crumbs" class="crumbs"></nav>
+      <button id="btnSelect" class="btn ghost small">Select</button>
+      <button id="btnLibClose" class="btn ghost small only-mobile">Close</button>
+    </div>
+    <div id="libGrid" class="lib-grid"></div>
+    <p id="libNote" class="note"></p>
+    <div id="batchBar" class="batch-bar" hidden>
+      <span id="batchCount">0 selected</span>
+      <button id="btnSelectAll" class="btn ghost small">All</button>
+      <button id="btnPasteLook" class="btn small" disabled title="Give the selected photos the look you are editing now">Paste look</button>
+      <button id="btnBatchExport" class="btn primary small" disabled>Export</button>
+    </div>
+  </aside>
+
+  <div class="center">
+  <section id="viewer" class="viewer">
+    <div id="stage" class="stage">
+      <canvas id="view"></canvas>
+      <div id="cropBox" class="crop-box" hidden>
+        <div class="crop-grid"></div>
+        <span class="h nw" data-h="nw"></span><span class="h ne" data-h="ne"></span>
+        <span class="h sw" data-h="sw"></span><span class="h se" data-h="se"></span>
+      </div>
+      <div id="splitLine" class="split-line" hidden><span>Before</span><span>After</span></div>
+    </div>
+    <canvas id="zoomView" class="zoom-view" hidden></canvas>
+    <div id="empty" class="empty">
+      <div class="reel" aria-hidden="true"></div>
+      <h1>Develop a photo</h1>
+      <p id="emptyHint">Open a RAW, HEIC or JPEG file to begin.</p>
+    </div>
+    <div id="compareTag" class="tag" hidden>Without film</div>
+    <div id="zoomTag" class="tag" hidden>100 % · drag to look around</div>
+    <div id="busy" class="busy" hidden><div class="spinner"></div><span id="busyText"></span></div>
+  </section>
+  <section id="timeline" class="timeline" hidden aria-label="Timeline">
+    <div class="tl-bar">
+      <button class="btn small tl-play" aria-label="Play">▶</button>
+      <span class="tl-time">0:00.0 / 0:00.0</span>
+      <span class="tl-tools">
+        <button id="btnAddClip" class="btn small">+ Clip</button>
+        <button id="btnAddTitleTl" class="btn small">+ Title</button>
+        <button class="btn ghost small tl-split" title="Cut the clip at the playhead">Split</button>
+        <button class="btn ghost small tl-remove">Remove</button>
+        <button class="btn ghost small tl-zout" aria-label="Zoom out">−</button>
+        <button class="btn ghost small tl-zin" aria-label="Zoom in">+</button>
+      </span>
+    </div>
+    <div class="tl-scroll">
+      <div class="tl-inner">
+        <div class="tl-ruler"></div>
+        <div class="tl-clips"></div>
+        <div class="tl-titles"></div>
+        <div class="tl-head"></div>
+      </div>
+    </div>
+  </section>
+  </div>
+
+  <div id="assets" class="assets" hidden role="dialog" aria-label="Add to the film">
+    <div class="assets-card">
+      <div class="assets-head">
+        <strong>Add to the film</strong>
+        <nav id="assetCrumbs" class="crumbs"></nav>
+        <button id="btnAssetsClose" class="btn ghost small">Done</button>
+      </div>
+      <p class="note" style="margin:0 0 8px">Tap a clip or photo to add it after the selected clip. Photos are held for 3 seconds; drag their edge on the timeline to change that.</p>
+      <div id="assetGrid" class="lib-grid assets-grid"></div>
+      <div class="row" style="margin-top:10px">
+        <label class="btn small">From this computer<input id="assetFile" type="file" accept="video/*,image/*,.raf,.dng,.cr2,.cr3,.nef,.arw,.heic" multiple hidden></label>
+        <span id="assetNote" class="note" style="margin:0"></span>
+      </div>
+    </div>
+  </div>
+
+  <aside id="panel" class="panel">
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="film" aria-selected="true">Film</button>
+      <button role="tab" data-tab="light">Light</button>
+      <button role="tab" data-tab="grain">Grain</button>
+      <button role="tab" data-tab="glow">Glow</button>
+      <button role="tab" data-tab="crop">Crop</button>
+      <button role="tab" data-tab="frame">Frame</button>
+    </nav>
+    <div class="tab-body">
+      <section data-pane="film">
+        <div class="group suggest">
+          <h3 data-info="era">Camera era</h3>
+          <div id="eraList" class="seg"></div>
+          <div class="row"><button id="btnSuggest" class="btn small">Suggest a look</button><span data-info="suggest"></span></div>
+          <p id="suggestReason" class="note"></p>
+        </div>
+        <div id="stockList"></div>
+        <div class="group" id="recipeGroup" hidden>
+          <h3 data-info="recipes">Your recipes</h3>
+          <div id="recipeList" class="chips"></div>
+        </div>
+        <div class="group">
+          <h3 data-info="presets">Saved looks</h3>
+          <div id="presetList" class="chips"></div>
+          <div class="row">
+            <input id="presetName" type="text" placeholder="Name this look" maxlength="40">
+            <button id="btnSavePreset" class="btn small">Save</button>
+          </div>
+        </div>
+      </section>
+      <section data-pane="light" hidden>
+        <div id="lightSliders"></div>
+        <div class="row"><button id="btnAuto" class="btn small">Auto exposure</button><button id="btnResetLight" class="btn ghost small">Reset</button></div>
+        <div class="group">
+          <h3 data-info="detail">Detail</h3>
+          <div id="detailSliders"></div>
+        </div>
+        <div id="bwGroup" class="group" hidden>
+          <h3 data-info="bwfilter">Contrast filter</h3>
+          <div id="bwFilters" class="seg"></div>
+        </div>
+      </section>
+      <section data-pane="grain" hidden>
+        <div id="grainSliders"></div>
+        <p class="note">Grain is sized to the full-resolution photo. Use 1:1 zoom to judge it: small previews soften it, as a small print would.</p>
+      </section>
+      <section data-pane="glow" hidden>
+        <div id="glowSliders"></div>
+        <p class="note">Halation is the red glow film gets around bright lights. Bloom is a softer, wider haze.</p>
+        <div class="group">
+          <h3 data-info="leak">Light leak</h3>
+          <div id="leakSliders"></div>
+          <div id="leakColours" class="seg wrap"></div>
+        </div>
+      </section>
+      <section data-pane="crop" hidden>
+        <h3 class="pane-title" data-info="crop">Crop and straighten</h3>
+        <div id="aspectList" class="seg wrap"></div>
+        <div class="row"><button id="btnFlipAspect" class="btn small">Portrait / landscape</button><button id="btnResetCrop" class="btn ghost small">Reset</button></div>
+        <div id="cropSliders"></div>
+        <p class="note">Drag inside the frame to move it, and its corners to resize. Straightening keeps the crop inside the photo.</p>
+      </section>
+      <section data-pane="frame" hidden>
+        <div id="videoGroup" class="group" hidden>
+          <h3 data-info="video">Video</h3>
+          <div class="note" style="margin:0 0 6px" data-info="profile">Picture profile</div>
+          <div id="profileList" class="seg wrap"></div>
+          <p id="profileNote" class="note"></p>
+          <div class="note" style="margin:8px 0 6px" data-info="format">Film format</div>
+          <div id="formatList" class="seg wrap"></div>
+          <div id="motionToggles"></div>
+          <div class="note" style="margin:12px 0 6px" data-info="titles">Titles</div>
+          <div id="titleList"></div>
+          <div class="row"><button id="btnAddTitle" class="btn small">Add title</button></div>
+        </div>
+        <div class="group">
+          <h3 data-info="fx">Film effects</h3>
+          <div id="fxToggles"></div>
+        </div>
+        <h3 class="pane-title" data-info="frame">Frame</h3>
+        <div id="frameList" class="seg wrap"></div>
+        <div id="frameSliders"></div>
+        <label class="check" data-info="datestamp"><input id="dateStamp" type="checkbox"> Date stamp <small>orange, like a 90s compact</small></label>
+        <div id="stampOptions" hidden>
+          <div class="note stamp-label" data-info="stampStyle">Style</div>
+          <div id="stampStyle" class="seg wrap"></div>
+          <div class="note stamp-label">Order</div>
+          <div id="stampFormat" class="seg wrap"></div>
+          <div class="note stamp-label">Colour</div>
+          <div id="stampColour" class="seg wrap"></div>
+        </div>
+        <div class="row"><button id="btnShuffle" class="btn small">Shuffle</button><span data-info="shuffle"></span><span class="note" style="margin:0">New dust, edges and stamp placement. Every photo already gets its own.</span></div>
+      </section>
+    </div>
+  </aside>
+</main>
+
+<dialog id="exportDialog">
+  <form method="dialog" class="export">
+    <h2 id="exTitle">Export</h2>
+    <label><span data-info="exSize">Size</span>
+      <select id="exSize">
+        <option value="0">Full resolution</option>
+        <option value="4096">4096 px long edge</option>
+        <option value="2048" selected>2048 px long edge</option>
+        <option value="1080">1080 px long edge</option>
+      </select>
+    </label>
+    <label id="exDevRow"><span data-info="exDev">RAW development</span>
+      <select id="exDev">
+        <option value="best">Best quality (slower)</option>
+        <option value="fast">Fast (fine detail slightly softer)</option>
+      </select>
+    </label>
+    <label id="exQRow"><span data-info="exQuality">JPEG quality <output id="exQOut">92</output></span>
+      <input id="exQuality" type="range" min="60" max="100" value="92">
+    </label>
+    <details class="lut">
+      <summary><span data-info="lut">Look as a LUT (.cube)</span></summary>
+      <label>Footage it will go on
+        <select id="lutInput"></select>
+      </label>
+      <button id="btnLut" type="button" class="btn small">Save LUT</button>
+    </details>
+    <div class="progress" hidden><div id="exBar"></div></div>
+    <p id="exStatus" class="note"></p>
+    <p id="exTime" class="note mono"></p>
+    <div class="row end">
+      <button value="cancel" class="btn ghost">Close</button>
+      <button id="btnDownload" type="button" class="btn">Download</button>
+      <button id="btnSaveHost" type="button" class="btn primary" hidden>Save to phone</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
