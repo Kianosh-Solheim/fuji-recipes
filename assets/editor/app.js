@@ -247,6 +247,7 @@ const SLIDERS = {
     { key: 'sharpen', label: 'Sharpness', min: 0, max: 1, step: 0.01, fmt: pct0 },
     { key: 'clarity', label: 'Clarity', min: -1, max: 1, step: 0.01, fmt: pct },
     { key: 'soften', label: 'Lens softness', min: 0, max: 1, step: 0.01, fmt: pct0 },
+    { key: 'denoise', label: 'Noise reduction', min: 0, max: 1, step: 0.01, fmt: pct0 },
   ],
   grain: [
     { key: 'grain', label: 'Amount', min: 0, max: 2, step: 0.01, fmt: pct0 },

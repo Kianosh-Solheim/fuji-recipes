@@ -148,6 +148,7 @@ uniform float uHalAmt, uBloomAmt;
 uniform float uHalThresh;     // halation threshold in this source's light scale
 uniform float uSharpen, uClarity;
 uniform float uSoften;        // lens + scan softness, 0..1
+uniform float uDenoise;       // sensor noise clean-up before the grain, 0..1
 uniform float uFalloff;       // projected-print edge falloff: softer, darker edges
 uniform float uFringe;        // colour fringing: red/blue layers slightly out of register
 uniform float uShadowGrain;   // extra grain and mottling in underexposed areas
@@ -251,6 +252,31 @@ void main() {
     vec2 o = (radial + vec2(0.6, 0.35)) * uFringe * uRefH / 2200.0 / uFootprint;
     raw.r = sampleSrc(P + o).r;
     raw.b = sampleSrc(P - o).b;
+  }
+
+  // Sensor noise clean-up. A digital camera's colour speckle and fine luminance
+  // noise read as "digital" under film grain, so they are smoothed first: colour
+  // is averaged over a small disc, luminance only where neighbours are similar,
+  // so edges stay put. The radius is in source pixels, where the noise lives.
+  if (uDenoise > 0.0) {
+    const vec3 LW = vec3(0.2126, 0.7152, 0.0722);
+    float rd = 1.2 + uDenoise * 1.6;
+    float lc = dot(raw, LW);
+    vec3 sumRGB = raw; float sumL = lc;
+    float accL = lc, wL = 1.0;
+    float tol = 0.06 * lc + 0.003;
+    for (int i = 0; i < 8; i++) {
+      float a = float(i) * 0.7853982 + 0.3927;
+      vec3 s = sampleSrc(P + uRot * vec2(cos(a), sin(a)) * rd);
+      float ls = dot(s, LW);
+      sumRGB += s; sumL += ls;
+      float dl = (ls - lc) / tol;
+      float w = exp(-dl * dl);
+      accL += ls * w; wL += w;
+    }
+    vec3 chroma = sumRGB / max(sumL, 1e-6);
+    float L = mix(lc, accL / wL, uDenoise * 0.7);
+    raw = mix(raw, chroma * L, clamp(uDenoise * 1.25, 0.0, 1.0));
   }
 
   // Softness: consumer lenses and lab scans don't resolve the finest detail.
@@ -365,7 +391,9 @@ void main() {
     // Negative film: grain shows most in shadows and midtones and fades out in
     // the highlights. Slide film (uGrainShadows high) keeps more in deep shadows.
     float fadeHigh = 1.0 - smoothstep(0.5, 0.97, ly2);
-    float lift = mix(0.6 + 0.4 * smoothstep(0.0, 0.12, ly2), 1.0, uGrainShadows);
+    // In a scan the grain is plainest in the midtones; near-black areas of a
+    // print carry less of it (thin-negative mottling is added separately below).
+    float lift = mix(0.4 + 0.6 * smoothstep(0.02, 0.25, ly2), 1.0, uGrainShadows * 0.6);
     // Underexposed areas (thin negative) are grainier and mottled with colour.
     float under = smoothstep(-1.0, -4.5, eScene) * uShadowGrain;
     float boost = 1.0 + 2.2 * under;
@@ -664,6 +692,7 @@ export class FilmEngine {
     gl.uniform1f(u.uBloomAmt, glow.off ? 0 : r.bloom.amount);
     gl.uniform1f(u.uSharpen, r.sharpen);
     gl.uniform1f(u.uSoften, r.soften);
+    gl.uniform1f(u.uDenoise, r.denoise);
     gl.uniform1f(u.uFalloff, r.falloff);
     gl.uniform1f(u.uFringe, r.fringe);
     gl.uniform1f(u.uShadowGrain, r.shadowGrain);
