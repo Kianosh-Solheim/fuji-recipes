@@ -13,9 +13,10 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const editorDir = path.join(here, '..', 'assets', 'editor');
 const recipeDir = path.join(here, '..', 'assets', 'recipes');
-const root = path.resolve(process.argv[2] || '.');
+let root = path.resolve(process.argv[2] || '.');
+const base = root; // the folder browser stays inside the folder given on the command line
 const port = parseInt(process.argv[3] || '8765', 10);
-const dataDir = path.join(root, '.filmlab-dev');
+const dataDir = path.join(base, '.filmlab-dev');
 const uploads = {};
 
 const TYPES = {
@@ -58,7 +59,31 @@ http.createServer(async (req, res) => {
   };
   try {
     const p = url.pathname;
-    if (p === '/api/info') return send(200, { app: 'Fuji Recipes (dev)', host: 'dev', saveLabel: 'Save to folder', deviceLabel: 'computer' });
+    if (p === '/api/info') return send(200, { app: 'Fuji Recipes (dev)', host: 'dev', saveLabel: 'Save to folder', deviceLabel: 'phone', photoRoot: root, canBrowse: true });
+    const inBase = (d) => d === base || d.startsWith(base + path.sep);
+    if (p === '/api/folders') {
+      const dir = path.resolve(url.searchParams.get('path') || root);
+      if (!inBase(dir)) return send(403, 'Outside the places you can browse', 'text/plain');
+      const dirs = [];
+      let photos = 0;
+      for (const d of await fs.readdir(dir, { withFileTypes: true })) {
+        if (d.name.startsWith('.')) continue;
+        if (d.isDirectory()) dirs.push({ name: d.name, path: path.join(dir, d.name) });
+        else if (PHOTO.test(d.name)) photos++;
+      }
+      dirs.sort((a, b) => a.name.localeCompare(b.name));
+      return send(200, {
+        path: dir, name: dir === base ? 'Dev photos' : path.basename(dir), base: { label: 'Dev photos', path: base },
+        parent: dir !== base ? path.dirname(dir) : null, dirs, photos,
+        places: [{ label: 'Dev photos', path: base }], current: root,
+      });
+    }
+    if (p === '/api/root' && req.method === 'PUT') {
+      const dir = path.resolve(url.searchParams.get('path') || '');
+      if (!inBase(dir)) return send(403, 'That folder cannot be used', 'text/plain');
+      root = dir;
+      return send(200, { rootName: path.basename(dir), photoRoot: dir });
+    }
     if (p === '/api/list') {
       const rel = url.searchParams.get('dir') || '';
       const dir = safe(rel);
@@ -126,7 +151,7 @@ http.createServer(async (req, res) => {
     }
     if (p === '/api/edit') {
       await fs.mkdir(path.join(dataDir, 'edits'), { recursive: true });
-      const key = Buffer.from(url.searchParams.get('path')).toString('base64url');
+      const key = Buffer.from(safe(url.searchParams.get('path'))).toString('base64url');
       const f = path.join(dataDir, 'edits', key + '.json');
       if (req.method === 'PUT') { await fs.writeFile(f, await body(req)); return send(200, { ok: true }); }
       try { return send(200, await fs.readFile(f)); } catch { return send(404, 'none', 'text/plain'); }

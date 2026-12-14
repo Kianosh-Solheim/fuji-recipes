@@ -40,7 +40,10 @@ class FilmLabServer {
   /// Export progress reported by the editor (state, name, label, percent, remaining).
   final void Function(Map<String, dynamic> progress)? onProgress;
 
-  FilmLabServer(this.recipes, {this.saveToGallery, this.hasStorageAccess, this.onProgress});
+  /// Called when the editor picks another photo folder.
+  final void Function()? onRootChanged;
+
+  FilmLabServer(this.recipes, {this.saveToGallery, this.hasStorageAccess, this.onProgress, this.onRootChanged});
 
   HttpServer? _server;
   late Directory photoRoot;
@@ -220,7 +223,21 @@ class FilmLabServer {
           'host': Platform.isAndroid ? 'android' : 'linux',
           'saveLabel': Platform.isAndroid ? 'Save to phone' : 'Save to folder',
           'deviceLabel': Platform.isAndroid ? 'phone' : 'computer',
+          'photoRoot': photoRoot.path,
+          'canBrowse': true,
         });
+      }
+      case ('GET', 'folders'): {
+        return _folders(res, q['path']);
+      }
+      case ('PUT', 'root'): {
+        final path = p.normalize(q['path'] ?? '');
+        if (!_browsable(path) || !await Directory(path).exists()) {
+          return _status(res, HttpStatus.forbidden, 'That folder cannot be used');
+        }
+        await setPhotoRoot(path);
+        onRootChanged?.call();
+        return _json(res, {'rootName': p.basename(path), 'photoRoot': path});
       }
       case ('GET', 'list'): {
         return _list(res, q['dir'] ?? '');
@@ -270,8 +287,12 @@ class FilmLabServer {
         return _thumb(res, q['path']);
       }
       case ('GET', 'edit'): {
-        final f = _editFile(q['path']);
-        if (!await f.exists()) return _status(res, HttpStatus.notFound, 'No edit');
+        var f = _editFile(q['path']);
+        if (!await f.exists()) {
+          final old = _legacyEditFile(q['path']!);
+          if (!await old.exists()) return _status(res, HttpStatus.notFound, 'No edit');
+          f = await old.copy(f.path);
+        }
         res.headers.contentType = ContentType.json;
         res.write(await f.readAsString());
         return res.close();
@@ -324,6 +345,104 @@ class FilmLabServer {
       throw const _HttpError(HttpStatus.forbidden, 'Outside the photo folder');
     }
     return full;
+  }
+
+  // ---------------------------------------------------------------- folder browser
+
+  /// Top-level places the editor may browse for a photo folder: the phone's
+  /// storage and SD cards on Android, the home folder and mounted drives on Linux.
+  List<({String label, String path})> _bases() {
+    final out = <({String label, String path})>[];
+    void add(String label, String path) {
+      if (Directory(path).existsSync() && !out.any((b) => b.path == path)) out.add((label: label, path: path));
+    }
+    if (Platform.isAndroid) {
+      add('Phone storage', '/storage/emulated/0');
+      try {
+        for (final e in Directory('/storage').listSync(followLinks: false)) {
+          final n = p.basename(e.path);
+          if (e is Directory && n != 'emulated' && n != 'self') add('SD card ($n)', e.path);
+        }
+      } catch (_) {/* not listable */}
+    } else {
+      final home = Platform.environment['HOME'] ?? '/';
+      final user = Platform.environment['USER'] ?? '';
+      add('Home', home);
+      for (final m in ['/media/$user', '/run/media/$user', '/mnt']) {
+        try {
+          for (final e in Directory(m).listSync(followLinks: false)) {
+            if (e is Directory) add(p.basename(e.path), e.path);
+          }
+        } catch (_) {/* no such mount folder */}
+      }
+    }
+    return out;
+  }
+
+  bool _browsable(String path) {
+    if (path.isEmpty || !p.isAbsolute(path)) return false;
+    final n = p.normalize(path);
+    if (n == p.normalize(photoRoot.path)) return true;
+    return _bases().any((b) => n == b.path || p.isWithin(b.path, n));
+  }
+
+  /// Subfolders of [path] (default: the photo folder), for choosing a new photo folder.
+  Future<void> _folders(HttpResponse res, String? path) async {
+    if (hasStorageAccess != null && !await hasStorageAccess!()) {
+      return _status(res, HttpStatus.forbidden,
+          'Fuji Recipes needs "All files access" to read your photos. Allow it in the app.');
+    }
+    final bases = _bases();
+    var dir = p.normalize((path == null || path.isEmpty) ? photoRoot.path : path);
+    if (!_browsable(dir) || !await Directory(dir).exists()) {
+      if (path != null && path.isNotEmpty) return _status(res, HttpStatus.forbidden, 'Outside the places you can browse');
+      dir = bases.isNotEmpty ? bases.first.path : photoRoot.path;
+    }
+    final dirs = <Map<String, Object>>[];
+    var photos = 0;
+    try {
+      await for (final e in Directory(dir).list(followLinks: false)) {
+        final name = p.basename(e.path);
+        if (name.startsWith('.')) continue;
+        if (e is Directory) {
+          dirs.add({'name': name, 'path': e.path});
+        } else if (e is File && isPhoto(name)) {
+          photos++;
+        }
+      }
+    } on FileSystemException {
+      return _status(res, HttpStatus.forbidden, 'This folder cannot be opened');
+    }
+    dirs.sort((a, b) => (a['name'] as String).toLowerCase().compareTo((b['name'] as String).toLowerCase()));
+    final parent = p.dirname(dir);
+    final base = bases.where((b) => dir == b.path || p.isWithin(b.path, dir)).firstOrNull;
+    final places = <Map<String, String>>[];
+    void place(String label, String path) {
+      if (Directory(path).existsSync()) places.add({'label': label, 'path': path});
+    }
+    for (final b in bases) {
+      place(b.label, b.path);
+      if (b == bases.first) {
+        if (Platform.isAndroid) {
+          place('Camera', p.join(b.path, 'DCIM', 'Camera'));
+          place('Pictures', p.join(b.path, 'Pictures'));
+          place('Download', p.join(b.path, 'Download'));
+        } else {
+          place('Pictures', p.join(b.path, 'Pictures'));
+          place('Downloads', p.join(b.path, 'Downloads'));
+        }
+      }
+    }
+    return _json(res, {
+      'path': dir,
+      'name': base != null && base.path == dir ? base.label : p.basename(dir),
+      'base': base == null ? null : {'label': base.label, 'path': base.path},
+      'parent': parent != dir && _browsable(parent) ? parent : null,
+      'dirs': dirs,
+      'photos': photos,
+      'places': places,
+      'current': photoRoot.path,
+    });
   }
 
   static const _raw = {
@@ -380,14 +499,18 @@ class FilmLabServer {
 
   File _editFile(String? rel) {
     if (rel == null || rel.isEmpty) throw const _HttpError(HttpStatus.badRequest, 'No path');
-    return File(p.join(_data.path, 'edits', '${_fnv(rel)}.json'));
+    // Keyed by the full path, so edits stay with a photo when the photo folder changes.
+    return File(p.join(_data.path, 'edits', '${_fnv('abs:${_resolve(rel)}')}.json'));
   }
+
+  /// Where edits were kept before they were keyed by full path.
+  File _legacyEditFile(String rel) => File(p.join(_data.path, 'edits', '${_fnv(rel)}.json'));
 
   final _uploads = <String, File>{};
 
   Future<File> _thumbCache(String? rel, File f) async {
     final st = await f.stat();
-    return File(p.join(_data.path, 'thumbs', '${_fnv('$rel|${st.modified.millisecondsSinceEpoch}')}.png'));
+    return File(p.join(_data.path, 'thumbs', '${_fnv('${f.absolute.path}|${st.modified.millisecondsSinceEpoch}')}.png'));
   }
 
   /// Sends a file, honouring Range requests so the browser can seek in videos.
