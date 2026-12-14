@@ -71,7 +71,7 @@ main { flex: 1; min-height: 0; display: flex; }
   background:
     radial-gradient(ellipse at 50% 40%, rgba(224, 164, 88, 0.05), transparent 60%),
     #0d0c0b;
-  touch-action: none;
+  touch-action: none; overflow: hidden;
 }
 .stage {
   position: relative; width: 100%; height: 100%;
@@ -401,3 +401,132 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
 .export .lut summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .export .lut label { margin-top: 8px; }
 .export .lut .btn { margin-top: 8px; }
+
+/* =====================================================================
+   Phone and desktop layouts (layout.js adds body.phone / body.desk).
+   ===================================================================== */
+
+/* ---------- Shared pieces layout.js adds ---------- */
+.menubar, .sec-head, .histo, .filmstrip, .statusbar, .chiprow, .gesture-hint { display: none; }
+kbd { font-family: ui-monospace, "DejaVu Sans Mono", monospace; font-size: 11px; color: var(--muted); }
+.keys { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 8px 0 16px; font-size: 13.5px; }
+.keys dt, .keys dd { margin: 0; }
+
+/* ---------- Phone ---------- */
+body.phone #btnZoom, body.phone #btnCompare { display: none; }
+body.phone #btnOpenLocal { padding: 0 10px; }
+body.phone .btn.primary { border-radius: 17px; }
+body.phone .panel {
+  flex: none; display: flex; flex-direction: column-reverse;
+  max-height: 44vh; background: var(--surface); border-top: 1px solid var(--border);
+}
+body.phone .center { flex: 1 1 auto; }
+/* The tools become a dock at thumb height. */
+body.phone .tabs {
+  border-bottom: 0; border-top: 1px solid var(--border); padding: 2px 4px calc(6px + env(safe-area-inset-bottom));
+  background: var(--surface);
+}
+body.phone .tabs button {
+  height: 52px; border-radius: 0; font-size: 12.5px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 6px; background: none; box-shadow: none;
+}
+body.phone .tabs button::before { content: ""; width: 26px; height: 3px; border-radius: 2px; background: transparent; }
+body.phone .tabs button[aria-selected="true"] { color: var(--accent); background: none; box-shadow: none; }
+body.phone .tabs button[aria-selected="true"]::before { background: var(--accent); }
+body.phone .tab-body { padding: 10px 16px 12px; }
+/* Each tool: a swipeable row of setting chips and one large slider. */
+body.phone .chiprow {
+  display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px 6px; padding: 2px 16px 6px;
+  scrollbar-width: none; scroll-snap-type: x proximity;
+}
+body.phone .chiprow::-webkit-scrollbar { display: none; }
+.chip {
+  flex: none; height: 36px; padding: 0 14px; border-radius: 18px; border: 1px solid #3a342e;
+  background: transparent; color: var(--text); font-size: 13.5px; font-weight: 500; cursor: pointer;
+  scroll-snap-align: start; position: relative;
+}
+.chip[aria-selected="true"] { border-color: var(--accent); color: var(--accent); background: rgba(224, 164, 88, 0.14); }
+.chip.changed::after {
+  content: ""; position: absolute; top: 6px; right: 7px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent);
+}
+body.phone [data-pane] .slider:not(.on) { display: none; }
+body.phone [data-pane] .slider.on { padding: 4px 0 2px; }
+body.phone [data-pane] .slider.on .top { font-size: 14px; }
+body.phone [data-pane] .slider.on .val { font-size: 14px; color: var(--accent); margin-left: auto; }
+body.phone [data-pane] .slider.on input[type="range"] { height: 40px; }
+/* A group whose sliders all sit under another chip has nothing to show. */
+body.phone .group:has(.slider):not(:has(.slider.on)):not(:has(button:not(.info), input[type="checkbox"], .seg)) { display: none; }
+body.phone .gesture-hint {
+  display: block; position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+  background: rgba(20, 18, 16, 0.85); border: 1px solid var(--border); color: var(--muted);
+  font-size: 12px; padding: 7px 12px; border-radius: 16px; white-space: nowrap; pointer-events: none;
+}
+body.phone .viewer:not(.has-image) .gesture-hint { display: none; }
+
+/* ---------- Desktop ---------- */
+body.desk .menubar {
+  display: flex; align-items: center; gap: 2px; height: 30px; flex: none; padding: 0 8px;
+  background: #0f0e0c; border-bottom: 1px solid var(--border); font-size: 13px; position: relative; z-index: 20;
+}
+.menu { position: relative; }
+.menu-btn { height: 24px; padding: 0 10px; border: 0; border-radius: 5px; background: none; color: #d8d0c6; cursor: pointer; }
+.menu-btn:hover, .menu.open .menu-btn { background: var(--raised); color: var(--text); }
+.menu-list {
+  display: none; position: absolute; top: 27px; left: 0; min-width: 240px; padding: 5px;
+  background: var(--raised); border: 1px solid #3a342e; border-radius: 9px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+}
+.menu.open .menu-list { display: block; }
+.menu-list button {
+  width: 100%; display: flex; justify-content: space-between; gap: 24px; align-items: center;
+  height: 30px; padding: 0 10px; border: 0; border-radius: 6px; background: none; color: var(--text); cursor: pointer; font-size: 13px;
+}
+.menu-list button:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
+.menu-list button:hover:not(:disabled) kbd { color: var(--accent-ink); }
+.menu-list button:disabled { opacity: 0.4; cursor: default; }
+body.desk .bar { height: 46px; }
+/* One inspector: every pane visible, each with a collapsible header. */
+body.desk .tabs { display: none; }
+body.desk .tab-body { padding: 0 0 24px; }
+body.desk .tab-body > section[data-pane],
+body.desk .tab-body > section[data-pane][hidden] { display: block !important; border-bottom: 1px solid var(--border); padding: 0 14px 12px; }
+body.desk .tab-body > section[data-pane].collapsed { padding-bottom: 0; }
+body.desk .tab-body > section[data-pane].collapsed > :not(.sec-head) { display: none !important; }
+body.desk .sec-head {
+  display: flex; align-items: center; gap: 8px; width: calc(100% + 28px); margin: 0 -14px 4px; height: 40px; padding: 0 14px;
+  border: 0; background: none; color: var(--text); font-weight: 650; font-size: 13.5px; cursor: pointer; text-align: left;
+  position: sticky; top: 0; z-index: 2; background: var(--ground);
+}
+body.desk .sec-head:hover { background: var(--surface); }
+.sec-head .arrow { width: 10px; color: var(--muted); }
+.sec-head .arrow::before { content: "▾"; }
+.collapsed > .sec-head .arrow::before { content: "▸"; }
+.sec-head .name { flex: 1; }
+.sec-head .sum { color: var(--muted); font-weight: 500; font-size: 12px; }
+body.desk .collapsed > .sec-head { margin-bottom: 0; }
+/* Compact slider rows: label, slider, value field. */
+body.desk .slider { display: grid; grid-template-columns: 96px minmax(0, 1fr) 68px; align-items: center; gap: 8px; padding: 3px 0; }
+body.desk .slider .top { display: contents; }
+body.desk .slider .top > span:first-child { grid-column: 1; font-size: 12.5px; color: #d8d0c6; }
+body.desk .slider .top .info { display: none; }
+body.desk .slider input[type="range"] { grid-column: 2; grid-row: 1; width: 100%; margin: 0; }
+body.desk .slider .val {
+  grid-column: 3; grid-row: 1; height: 24px; line-height: 22px; border: 1px solid var(--border); border-radius: 5px;
+  background: #141210; border-color: #3a342e; text-align: right; padding: 0 6px; cursor: text; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 11px;
+}
+body.desk .slider .val:hover { border-color: #4a423a; }
+.val-edit { width: 100%; border: 0; background: none; color: var(--text); font: inherit; text-align: right; padding: 0; outline: none; }
+body.desk .histo { display: block; padding: 10px 14px 8px; border-bottom: 1px solid var(--border); }
+.histo canvas { width: 100%; height: 70px; display: block; }
+body.desk .filmstrip {
+  display: flex; flex: none; gap: 6px; height: 80px; padding: 8px 12px; overflow-x: auto;
+  border-top: 1px solid var(--border); background: var(--ground);
+}
+body.desk .filmstrip[hidden] { display: none; }
+body.desk .filmstrip .lib-item { flex: none; width: 92px; height: 62px; padding: 0; border-radius: 4px; }
+body.desk .filmstrip .lib-item .name, body.desk .filmstrip .lib-item .badge { display: none; }
+body.desk .statusbar {
+  display: flex; flex: none; align-items: center; gap: 18px; height: 26px; padding: 0 12px;
+  border-top: 1px solid var(--border); background: #0f0e0c; color: var(--muted);
+  font: 11px ui-monospace, "DejaVu Sans Mono", monospace; white-space: nowrap; overflow: hidden;
+}
+.statusbar .grow { flex: 1; }
