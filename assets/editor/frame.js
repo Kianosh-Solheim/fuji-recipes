@@ -284,7 +284,7 @@ function drawDust(ctx, x0, y0, imgW, imgH, amount, seed, dark) {
 // The orange date imprint of 90s compact cameras: 'YY MM DD, bottom right,
 // with the soft glow the LEDs left on the film.
 export const STAMP_STYLES = [['led', 'LED'], ['lcd', 'Slim LCD'], ['dot', 'Dot matrix'], ['type', 'Typewriter']];
-export const STAMP_FORMATS = [['ymd', "'YY MM DD"], ['mdy', "MM DD 'YY"], ['dmy', "DD MM 'YY"], ['time', 'Date + time']];
+export const STAMP_FORMATS = [['ymd', "'YY MM DD"], ['mdy', "MM DD 'YY"], ['dmy', "DD MM 'YY"], ['time', 'DD HH:MM']];
 export const STAMP_COLOURS = {
   orange: { bloom: 'rgb(255,70,10)', core: 'rgb(255,170,70)' },
   red: { bloom: 'rgb(255,30,10)', core: 'rgb(255,90,60)' },
@@ -297,7 +297,8 @@ export function dateText(date, format = 'ymd') {
   const y = `'${p(d.getFullYear() % 100)}`, m = p(d.getMonth() + 1), day = p(d.getDate());
   if (format === 'mdy') return `${m} ${day} ${y}`;
   if (format === 'dmy') return `${day} ${m} ${y}`;
-  if (format === 'time') return `${y} ${m} ${day}  ${p(d.getHours())}:${p(d.getMinutes())}`;
+  // Date backs showed three fields at a time: the day-and-time mode drops year and month.
+  if (format === 'time') return `${day}  ${p(d.getHours())}:${p(d.getMinutes())}`;
   return `${y} ${m} ${day}`;
 }
 
@@ -409,11 +410,11 @@ function drawDateStamp(ctx, x0, y0, imgW, imgH, date, seed, style = 'led', forma
   l.rotate((rand() - 0.5) * 0.012);
   l.translate(-off.width / 2, -off.height / 2);
   l.globalCompositeOperation = 'lighter';
-  l.globalAlpha = 0.55 + rand() * 0.2;
+  l.globalAlpha = 0.65 + rand() * 0.2;
   l.filter = `blur(${(h * (0.22 + rand() * 0.12)).toFixed(1)}px)`;
   l.drawImage(bloom, 0, 0);
   l.globalAlpha = 0.8 + rand() * 0.15;
-  l.filter = `blur(${(h * (0.025 + rand() * 0.03)).toFixed(2)}px)`;
+  l.filter = `blur(${(h * (0.04 + rand() * 0.035)).toFixed(2)}px)`;
   l.drawImage(core, 0, 0);
 
   // The LEDs expose the film: on a dark area that light is most of what the
