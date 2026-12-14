@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../models/recipe.dart';
 import '../services/recipe_store.dart';
 import '../theme.dart';
 import 'edit_screen.dart';
+import 'send_to_camera_sheet.dart';
 
 class RecipeScreen extends StatefulWidget {
   final RecipeStore store;
@@ -50,6 +53,12 @@ class _RecipeScreenState extends State<RecipeScreen> {
       appBar: AppBar(
         title: Text(r.name),
         actions: [
+          if (Platform.isLinux)
+            IconButton(
+              tooltip: 'Send to camera',
+              icon: const Icon(Icons.usb),
+              onPressed: () => SendToCameraSheet.show(context, r),
+            ),
           IconButton(tooltip: 'Edit', icon: const Icon(Icons.edit_outlined), onPressed: _edit),
           IconButton(tooltip: 'Delete', icon: const Icon(Icons.delete_outline), onPressed: _delete),
         ],
