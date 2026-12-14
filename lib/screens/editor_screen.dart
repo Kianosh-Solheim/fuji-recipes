@@ -69,6 +69,15 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final platform = c.platform;
     if (platform is AndroidWebViewController) {
       platform.setMediaPlaybackRequiresUserGesture(false);
+      // "Pick photos" in the editor's library opens the system file picker.
+      platform.setOnShowFileSelector((params) async {
+        final picked = await FilePicker.pickFiles(type: FileType.any);
+        final uris = [
+          for (final f in picked)
+            if (f.path != null) Uri.file(f.path!).toString(),
+        ];
+        return params.mode == FileSelectorMode.openMultiple ? uris : uris.take(1).toList();
+      });
     }
     c.loadRequest(Uri.parse('${server.localUrl}&app=1'));
     setState(() => _web = c);

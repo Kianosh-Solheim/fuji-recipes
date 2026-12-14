@@ -4,6 +4,7 @@ import {
   defaultParams, stockDefaults, paramsFromRecipe,
 } from './stocks.js';
 import { decode, decodeRaw, kindOf, fit, autoExposure } from './decode.js';
+import { localThumbnail } from './localthumb.js';
 import { FRAMES, frameMargins, drawFrame, composeInto, STAMP_STYLES, STAMP_FORMATS } from './frame.js';
 import { Project, isVideo } from './video.js';
 import { Timeline } from './timeline.js';
@@ -31,7 +32,9 @@ const state = {
   cropMode: false,
   zoom: null,           // { cx, cy } in full-resolution output pixels when 1:1 is on
   history: { stack: [], index: -1 },
-  select: { on: false, paths: new Set() },
+  select: { on: false, paths: new Set() },   // ids: server path, or local:… key
+  source: 'host',       // library shows 'host' (the phone's folder) or 'local' (files picked here)
+  local: null,          // { rootName, kind: 'folder'|'files', files: [{ rel, file }] }
   recipes: [],
   presets: [],
 };
@@ -823,7 +826,7 @@ async function openPhoto(item, { keepLibrary = false } = {}) {
     $('fileMeta').textContent = [m.camera, m.focal, m.aperture, m.shutter, m.iso].filter(Boolean).join('  ');
     $('viewer').classList.add('has-image');
     for (const id of ['btnExport', 'btnCompare', 'btnZoom']) $(id).disabled = false;
-    document.querySelectorAll('.lib-item').forEach((el) => el.classList.toggle('current', el.dataset.path === item.path));
+    document.querySelectorAll('#libGrid .lib-item').forEach((el) => el.classList.toggle('current', el.dataset.id === itemId(item)));
     syncAll();
     drawView();
     scheduleThumbs(50);
@@ -846,7 +849,9 @@ $('fileInput').addEventListener('change', (e) => {
 $('viewer').addEventListener('dragover', (e) => { e.preventDefault(); });
 $('viewer').addEventListener('drop', (e) => {
   e.preventDefault();
-  const f = e.dataTransfer.files[0];
+  const files = [...e.dataTransfer.files];
+  if (files.length > 1) { addLocalFiles(files, { open: true }); return; }
+  const f = files[0];
   if (f) openItem({ name: f.name, file: f, path: null });
 });
 
@@ -1125,53 +1130,28 @@ $('btnSavePreset').addEventListener('click', async () => {
 // ---------------------------------------------------------------- library
 const ICON_DIR = '<svg viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/></svg>';
 
-async function openDir(dir) {
+// A library entry's id: its path in the phone's folder, or a local:… key for files picked here.
+const itemId = (e) => e.path || e.key;
+function itemOf(e) {
+  return e.file
+    ? { name: e.name, file: e.file, path: null, key: e.key, mtime: e.mtime }
+    : { name: e.name, path: e.path, mtime: e.mtime };
+}
+const canPickFolder = !IN_APP && 'webkitdirectory' in document.createElement('input')
+  && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+function openDir(dir) {
+  return state.source === 'local' ? openLocalDir(dir) : openHostDir(dir);
+}
+
+async function openHostDir(dir) {
   state.dir = dir;
-  const grid = $('libGrid');
-  grid.innerHTML = '';
+  $('libGrid').innerHTML = '';
   $('libNote').textContent = 'Loading…';
   try {
     const data = await (await api('list?dir=' + encodeURIComponent(dir))).json();
-    state.entries = data.entries;
-    const crumbs = $('crumbs');
-    crumbs.innerHTML = '';
-    const parts = data.dir ? data.dir.split('/') : [];
-    const mk = (label, target) => {
-      const b = document.createElement('button');
-      b.textContent = label;
-      b.addEventListener('click', () => openDir(target));
-      crumbs.appendChild(b);
-    };
-    mk(data.rootName || 'Photos', '');
-    parts.forEach((p, i) => {
-      const s = document.createElement('span'); s.textContent = '/'; crumbs.appendChild(s);
-      mk(p, parts.slice(0, i + 1).join('/'));
-    });
-    for (const e of data.entries) {
-      const b = document.createElement('button');
-      b.className = 'lib-item' + (e.type === 'dir' ? ' dir' : '');
-      b.dataset.path = e.path;
-      if (e.type === 'dir') {
-        b.innerHTML = `<span class="inner">${ICON_DIR}<span>${escapeHtml(e.name)}</span></span>`;
-        b.addEventListener('click', () => openDir(e.path));
-      } else {
-        const ext = e.name.split('.').pop().toUpperCase();
-        const vid = isVideo(e.name);
-        const raw = kindOf(e.name) === 'raw';
-        b.innerHTML = `<img loading="lazy" alt="" src="api/thumb?path=${encodeURIComponent(e.path)}&m=${e.mtime}">`
-          + `<span class="badge${raw ? ' raw' : vid ? ' video' : ''}">${escapeHtml(ext)}</span>`
-          + `<span class="name">${escapeHtml(e.name.replace(/\.[^.]+$/, ''))}</span>`;
-        b.title = e.name;
-        b.querySelector('img')?.addEventListener('error', (ev) => { ev.target.remove(); if (vid) videoThumb(e, b); });
-        b.addEventListener('click', () => {
-          if (state.select.on) { toggleSelected(e.path, b); return; }
-          openItem({ name: e.name, path: e.path, mtime: e.mtime });
-        });
-        if (state.photo?.path === e.path) b.classList.add('current');
-        if (state.select.paths.has(e.path)) b.classList.add('selected');
-      }
-      grid.appendChild(b);
-    }
+    if (state.source !== 'host') return;
+    renderLibrary(data);
     const n = data.entries.filter((e) => e.type !== 'dir').length;
     $('libNote').textContent = data.entries.length ? '' : 'No photos in this folder.';
     if (data.truncated) $('libNote').textContent = `Showing the newest ${n} photos.`;
@@ -1179,6 +1159,316 @@ async function openDir(dir) {
     $('libNote').textContent = 'Could not list photos: ' + e.message;
   }
 }
+
+// Files picked on this device, shown as folders like the phone's library.
+function localListing(dir) {
+  const L = state.local;
+  const prefix = dir ? dir + '/' : '';
+  const dirs = new Map();
+  const files = [];
+  for (const f of L?.files || []) {
+    if (!f.rel.startsWith(prefix)) continue;
+    const rest = f.rel.slice(prefix.length);
+    const i = rest.indexOf('/');
+    if (i >= 0) {
+      const name = rest.slice(0, i);
+      if (!dirs.has(name)) dirs.set(name, { type: 'dir', name, path: prefix + name });
+    } else {
+      files.push({ type: 'image', name: f.file.name, key: 'local:' + f.rel, file: f.file, size: f.file.size, mtime: f.file.lastModified });
+    }
+  }
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  files.sort((a, b) => (b.mtime - a.mtime) || byName(a, b));
+  return { dir, rootName: L?.rootName || 'Picked', entries: [...[...dirs.values()].sort(byName), ...files] };
+}
+
+function openLocalDir(dir) {
+  state.dir = dir;
+  const data = localListing(dir);
+  renderLibrary(data);
+  if (!state.local?.files.length) {
+    $('crumbs').innerHTML = '';
+    $('libNote').textContent = IN_APP
+      ? 'Pick photos or videos from the phone’s gallery or files. They open here without changing the originals.'
+      : canPickFolder
+        ? 'Choose a folder or some files from this computer. They stay on this computer; nothing is uploaded until you save an export.'
+        : 'Choose some photos or videos from this device.';
+  } else {
+    $('libNote').textContent = data.entries.length ? '' : 'No photos in this folder.';
+  }
+}
+
+function renderLibrary(data) {
+  const navigate = (d) => openDir(d);
+  state.entries = data.entries;
+  const grid = $('libGrid');
+  grid.innerHTML = '';
+  const crumbs = $('crumbs');
+  crumbs.innerHTML = '';
+  const parts = data.dir ? data.dir.split('/') : [];
+  const mk = (label, target) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.addEventListener('click', () => navigate(target));
+    crumbs.appendChild(b);
+  };
+  mk(data.rootName || 'Photos', '');
+  parts.forEach((p, i) => {
+    const s = document.createElement('span'); s.textContent = '/'; crumbs.appendChild(s);
+    mk(p, parts.slice(0, i + 1).join('/'));
+  });
+  const currentId = state.photo ? itemId(state.photo) : state.video ? itemId(state.video.item) : null;
+  for (const e of data.entries) {
+    const b = document.createElement('button');
+    b.className = 'lib-item' + (e.type === 'dir' ? ' dir' : '');
+    if (e.type === 'dir') {
+      b.innerHTML = `<span class="inner">${ICON_DIR}<span>${escapeHtml(e.name)}</span></span>`;
+      b.addEventListener('click', () => navigate(e.path));
+    } else {
+      const id = itemId(e);
+      b.dataset.id = id;
+      const ext = e.name.split('.').pop().toUpperCase();
+      const vid = isVideo(e.name);
+      const raw = kindOf(e.name) === 'raw';
+      b.innerHTML = (e.file ? '' : `<img loading="lazy" alt="" src="api/thumb?path=${encodeURIComponent(e.path)}&m=${e.mtime}">`)
+        + `<span class="badge${raw ? ' raw' : vid ? ' video' : ''}">${escapeHtml(ext)}</span>`
+        + `<span class="name">${escapeHtml(e.name.replace(/\.[^.]+$/, ''))}</span>`;
+      b.title = e.name;
+      if (e.file) localThumb(e, b);
+      else b.querySelector('img')?.addEventListener('error', (ev) => { ev.target.remove(); if (vid) videoThumb(e, b); });
+      b.addEventListener('click', () => {
+        if (state.select.on) { toggleSelected(id, b); return; }
+        openItem(itemOf(e));
+      });
+      if (id === currentId) b.classList.add('current');
+      if (state.select.paths.has(id)) b.classList.add('selected');
+    }
+    grid.appendChild(b);
+  }
+}
+
+// ---- thumbnails for files picked on this device, made as tiles scroll into view
+const localThumbUrls = new Map();
+const localThumbQueue = [];
+let localThumbBusy = false;
+let thumbObserver = null;
+function setTileImage(tile, url) {
+  if (tile.querySelector(':scope > img')) return;
+  const img = document.createElement('img');
+  img.alt = '';
+  img.src = url;
+  tile.prepend(img);
+}
+function localThumb(entry, tile) {
+  const url = localThumbUrls.get(entry.key);
+  if (url) { setTileImage(tile, url); return; }
+  if (url === null) return; // could not be previewed
+  if (!('IntersectionObserver' in window)) { queueLocalThumb(entry, tile); return; }
+  thumbObserver ||= new IntersectionObserver((list) => {
+    for (const en of list) {
+      if (!en.isIntersecting) continue;
+      thumbObserver.unobserve(en.target);
+      const job = en.target._thumbJob;
+      if (job) queueLocalThumb(job.entry, job.tile);
+    }
+  }, { rootMargin: '300px' });
+  tile._thumbJob = { entry, tile };
+  thumbObserver.observe(tile);
+}
+function queueLocalThumb(entry, tile) {
+  if (isVideo(entry.name)) { videoThumb(entry, tile); return; }
+  localThumbQueue.push({ entry, tile });
+  if (!localThumbBusy) nextLocalThumb();
+}
+async function nextLocalThumb() {
+  const job = localThumbQueue.shift();
+  if (!job) { localThumbBusy = false; return; }
+  localThumbBusy = true;
+  const { entry, tile } = job;
+  if (tile.isConnected && !localThumbUrls.has(entry.key)) {
+    try {
+      const blob = await localThumbnail(entry.file, entry.name);
+      const url = blob ? URL.createObjectURL(blob) : null;
+      localThumbUrls.set(entry.key, url);
+      if (url) document.querySelectorAll(`.lib-item[data-id="${CSS.escape(entry.key)}"]`).forEach((t) => setTileImage(t, url));
+    } catch (e) {
+      console.warn('No thumbnail for', entry.name, e);
+      localThumbUrls.set(entry.key, null);
+    }
+  }
+  nextLocalThumb();
+}
+
+// ---- picking files and folders on this device
+function addLocalFiles(fileList, { folder = false, open = false } = {}) {
+  const files = [...fileList].filter((f) => !f.name.startsWith('.') && (kindOf(f.name) || isVideo(f.name)));
+  if (!files.length) { toast('None of those are photos or videos this editor can open.', true); return; }
+  if (folder) {
+    // webkitRelativePath is "Chosen folder/sub/photo.raf".
+    const first = files[0].webkitRelativePath || files[0].name;
+    const rootName = first.includes('/') ? first.split('/')[0] : 'Folder';
+    const list = [];
+    for (const f of files) {
+      const rel = (f.webkitRelativePath || f.name).split('/').slice(1).join('/') || f.name;
+      if (rel.split('/').some((p) => p.startsWith('.'))) continue;
+      list.push({ rel, file: f });
+    }
+    state.local = { rootName, kind: 'folder', files: list };
+  } else {
+    const keep = state.local?.kind === 'files' ? state.local.files : [];
+    const seen = new Set(keep.map((x) => `${x.file.name}|${x.file.size}|${x.file.lastModified}`));
+    const taken = new Set(keep.map((x) => x.rel));
+    const list = [...keep];
+    for (const f of files) {
+      const sig = `${f.name}|${f.size}|${f.lastModified}`;
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      let rel = f.name, n = 2;
+      while (taken.has(rel)) rel = f.name.replace(/(\.[^.]*)?$/, ` (${n++})$1`);
+      taken.add(rel);
+      list.push({ rel, file: f });
+    }
+    state.local = { rootName: IN_APP ? 'Picked' : 'Picked files', kind: 'files', files: list };
+  }
+  setSelecting(false);
+  setSource('local', { load: false });
+  $('library').hidden = false;
+  openLocalDir('');
+  const n = state.local.files.length;
+  toast(`${n} ${n === 1 ? 'file' : 'files'} in the library.`);
+  if (open) {
+    const firstFile = localListing('').entries.find((e) => e.type !== 'dir');
+    if (firstFile) openItem(itemOf(firstFile));
+  }
+}
+
+function setSource(src, { load = true } = {}) {
+  if (src === 'host' && !state.host) src = 'local';
+  if (state.source !== src) setSelecting(false);
+  state.source = src;
+  store('filmlab:source', src);
+  $('srcHost').setAttribute('aria-pressed', String(src === 'host'));
+  $('srcLocal').setAttribute('aria-pressed', String(src === 'local'));
+  $('btnChangeFolder').hidden = src !== 'host' || !state.host?.canBrowse;
+  $('btnPickFolder').hidden = src !== 'local' || !canPickFolder;
+  $('btnPickFiles').hidden = src !== 'local';
+  $('btnLocalClear').hidden = src !== 'local' || !state.local?.files.length;
+  if (load) openDir('');
+}
+
+function setupSources() {
+  const host = state.host;
+  // Without the app there is no phone folder; with it, both sources.
+  $('srcSeg').hidden = !host;
+  if (host) {
+    const dev = host.deviceLabel || 'phone';
+    $('srcHost').textContent = IN_APP ? 'Phone folder' : dev[0].toUpperCase() + dev.slice(1);
+    $('srcLocal').textContent = IN_APP ? 'Picked photos' : 'This computer';
+  }
+  $('btnPickFiles').firstChild.textContent = IN_APP ? 'Pick photos' : 'Choose files';
+  const saved = store('filmlab:source');
+  setSource(host && saved !== 'local' ? 'host' : 'local', { load: false });
+}
+
+$('srcHost').addEventListener('click', () => setSource('host'));
+$('srcLocal').addEventListener('click', () => setSource('local'));
+$('localDirInput').addEventListener('change', (e) => {
+  if (e.target.files.length) addLocalFiles(e.target.files, { folder: true });
+  e.target.value = '';
+});
+$('localFilesInput').addEventListener('change', (e) => {
+  if (e.target.files.length) addLocalFiles(e.target.files);
+  e.target.value = '';
+});
+$('btnLocalClear').addEventListener('click', () => {
+  state.local = null;
+  for (const url of localThumbUrls.values()) if (url) URL.revokeObjectURL(url);
+  localThumbUrls.clear();
+  setSelecting(false);
+  setSource('local');
+});
+
+// ---- choosing another folder on the phone
+let folderPath = null;
+async function openFolders(path) {
+  $('folders').hidden = false;
+  $('folderNote').textContent = 'Loading…';
+  $('btnUseFolder').disabled = true;
+  try {
+    const data = await (await api('folders' + (path ? '?path=' + encodeURIComponent(path) : ''))).json();
+    folderPath = data.path;
+    const places = $('folderPlaces');
+    places.innerHTML = '';
+    for (const pl of data.places) {
+      const b = document.createElement('button');
+      b.textContent = pl.label;
+      b.setAttribute('aria-pressed', String(pl.path === data.path));
+      b.addEventListener('click', () => openFolders(pl.path));
+      places.appendChild(b);
+    }
+    const crumbs = $('folderCrumbs');
+    crumbs.innerHTML = '';
+    const base = data.base;
+    const rel = base && data.path !== base.path ? data.path.slice(base.path.length).split('/').filter(Boolean) : [];
+    const mk = (label, target) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.addEventListener('click', () => openFolders(target));
+      crumbs.appendChild(b);
+    };
+    if (base) {
+      mk(base.label, base.path);
+      rel.forEach((p, i) => {
+        const s = document.createElement('span'); s.textContent = '/'; crumbs.appendChild(s);
+        mk(p, base.path + '/' + rel.slice(0, i + 1).join('/'));
+      });
+    } else {
+      mk(data.name, data.path);
+    }
+    crumbs.scrollLeft = crumbs.scrollWidth;
+    const list = $('folderList');
+    list.innerHTML = '';
+    if (data.parent) {
+      const up = document.createElement('button');
+      up.className = 'up';
+      up.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg><span>Up</span>';
+      up.addEventListener('click', () => openFolders(data.parent));
+      list.appendChild(up);
+    }
+    for (const d of data.dirs) {
+      const b = document.createElement('button');
+      b.innerHTML = `<svg viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/></svg><span>${escapeHtml(d.name)}</span>`;
+      b.addEventListener('click', () => openFolders(d.path));
+      list.appendChild(b);
+    }
+    if (!data.dirs.length) list.insertAdjacentHTML('beforeend', '<div class="empty-note">No folders inside this one.</div>');
+    list.scrollTop = 0;
+    const n = data.photos;
+    $('folderNote').textContent = (n ? `${n} photo${n === 1 ? '' : 's'} or video${n === 1 ? '' : 's'} here` : 'No photos directly in this folder')
+      + (data.path === data.current ? ' · showing now' : '');
+    $('btnUseFolder').disabled = false;
+  } catch (e) {
+    $('folderNote').textContent = 'Could not open that folder: ' + e.message;
+    if (folderPath) $('btnUseFolder').disabled = false;
+  }
+}
+$('btnChangeFolder').addEventListener('click', () => openFolders(state.host?.photoRoot || ''));
+$('btnFoldersClose').addEventListener('click', () => { $('folders').hidden = true; });
+$('folders').addEventListener('click', (e) => { if (e.target === $('folders')) $('folders').hidden = true; });
+$('btnUseFolder').addEventListener('click', async () => {
+  if (!folderPath) return;
+  try {
+    const data = await (await api('root?path=' + encodeURIComponent(folderPath), { method: 'PUT' })).json();
+    state.host.photoRoot = data.photoRoot;
+    $('folders').hidden = true;
+    assetDir = null;
+    setSelecting(false);
+    setSource('host');
+    toast(`Showing ${data.rootName}`);
+  } catch (e) {
+    toast('Could not use that folder: ' + e.message, true, 5000);
+  }
+});
 
 $('btnLibrary').addEventListener('click', () => {
   const lib = $('library');
@@ -1188,19 +1478,29 @@ $('btnLibrary').addEventListener('click', () => {
 $('btnLibClose').addEventListener('click', () => { $('library').hidden = true; });
 
 // ---------------------------------------------------------------- batch
+// Finds a selected item, also when it lies in another folder than the one shown.
+function entryById(id) {
+  const shown = state.entries.find((e) => e.type !== 'dir' && itemId(e) === id);
+  if (shown) return shown;
+  if (id.startsWith('local:')) {
+    const f = state.local?.files.find((x) => 'local:' + x.rel === id);
+    return f ? { type: 'image', name: f.file.name, key: id, file: f.file, mtime: f.file.lastModified } : null;
+  }
+  return { type: 'image', name: id.split('/').pop(), path: id };
+}
 function setSelecting(on) {
   state.select.on = on;
   if (!on) state.select.paths.clear();
   $('library').classList.toggle('selecting', on);
   $('btnSelect').textContent = on ? 'Done' : 'Select';
   $('batchBar').hidden = !on;
-  document.querySelectorAll('.lib-item.selected').forEach((el) => { if (!on) el.classList.remove('selected'); });
+  document.querySelectorAll('#libGrid .lib-item.selected').forEach((el) => { if (!on) el.classList.remove('selected'); });
   syncBatch();
 }
-function toggleSelected(path, el) {
+function toggleSelected(id, el) {
   const s = state.select.paths;
-  if (s.has(path)) s.delete(path); else s.add(path);
-  el.classList.toggle('selected', s.has(path));
+  if (s.has(id)) s.delete(id); else s.add(id);
+  el.classList.toggle('selected', s.has(id));
   syncBatch();
 }
 function syncBatch() {
@@ -1211,27 +1511,33 @@ function syncBatch() {
 }
 $('btnSelect').addEventListener('click', () => setSelecting(!state.select.on));
 $('btnSelectAll').addEventListener('click', () => {
-  for (const e of state.entries) if (e.type !== 'dir' && !isVideo(e.name)) state.select.paths.add(e.path);
-  document.querySelectorAll('.lib-item:not(.dir)').forEach((el) => {
-    if (state.select.paths.has(el.dataset.path)) el.classList.add('selected');
+  for (const e of state.entries) if (e.type !== 'dir' && !isVideo(e.name)) state.select.paths.add(itemId(e));
+  document.querySelectorAll('#libGrid .lib-item:not(.dir)').forEach((el) => {
+    if (state.select.paths.has(el.dataset.id)) el.classList.add('selected');
   });
   syncBatch();
 });
 $('btnPasteLook').addEventListener('click', async () => {
   const look = lookOf(state.params);
-  const paths = [...state.select.paths].filter((p) => p !== state.photo?.path);
+  const current = state.photo ? itemId(state.photo) : null;
+  const items = [...state.select.paths].filter((id) => id !== current).map(entryById).filter(Boolean);
   let done = 0;
-  for (const path of paths) {
+  for (const it of items) {
     try {
-      const own = (await loadEditFor(path)) || {};
-      await saveEditFor(path, { ...defaultParams(), ...own, ...look, ...pick(own, PER_PHOTO) });
+      if (it.file) {
+        const own = store(editKey(it)) || {};
+        store(editKey(it), { ...defaultParams(), ...own, ...look, ...pick(own, PER_PHOTO) });
+      } else {
+        const own = (await loadEditFor(it.path)) || {};
+        await saveEditFor(it.path, { ...defaultParams(), ...own, ...look, ...pick(own, PER_PHOTO) });
+      }
       done++;
     } catch (e) { console.warn(e); }
   }
   toast(`Pasted the look onto ${done} photo${done === 1 ? '' : 's'}.`);
 });
 $('btnBatchExport').addEventListener('click', () => {
-  const items = state.entries.filter((e) => state.select.paths.has(e.path) && !isVideo(e.name));
+  const items = [...state.select.paths].map(entryById).filter((e) => e && !isVideo(e.name));
   openExportDialog(items);
 });
 
@@ -1492,7 +1798,7 @@ async function doExport(dest) {
         batch.index = i;
         const it = items[i];
         $('exStatus').textContent = `Photo ${i + 1} of ${items.length}: opening ${it.name}…`;
-        if (!(await openPhoto({ name: it.name, path: it.path, mtime: it.mtime }, { keepLibrary: true }))) continue;
+        if (!(await openPhoto(itemOf(it), { keepLibrary: true }))) continue;
         const plan = exportPlan();
         const job = new ExportJob(exportName(), plan.profile, plan.mp, batch);
         try {
@@ -1753,7 +2059,7 @@ async function nextVideoThumb() {
   const v = document.createElement('video');
   v.muted = true; v.preload = 'metadata'; v.playsInline = true;
   try {
-    v.src = 'api/file?path=' + encodeURIComponent(entry.path);
+    v.src = entry.file ? URL.createObjectURL(entry.file) : 'api/file?path=' + encodeURIComponent(entry.path);
     await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = rej; setTimeout(rej, 15000); });
     v.currentTime = Math.min(1, (v.duration || 2) / 3);
     await new Promise((res, rej) => { v.onseeked = res; v.onerror = rej; setTimeout(rej, 15000); });
@@ -1762,12 +2068,12 @@ async function nextVideoThumb() {
     c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
     c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
     const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.8));
-    const img = document.createElement('img');
-    img.alt = '';
-    img.src = URL.createObjectURL(blob);
-    tile.prepend(img);
-    fetch('api/thumb?path=' + encodeURIComponent(entry.path), { method: 'PUT', body: blob }).catch(() => {});
+    const url = URL.createObjectURL(blob);
+    setTileImage(tile, url);
+    if (entry.file) localThumbUrls.set(entry.key, url);
+    else fetch('api/thumb?path=' + encodeURIComponent(entry.path), { method: 'PUT', body: blob }).catch(() => {});
   } catch { /* this device cannot decode the clip; the tile keeps its label */ }
+  if (v.src.startsWith('blob:')) URL.revokeObjectURL(v.src);
   v.removeAttribute('src'); v.load();
   nextVideoThumb();
 }
@@ -1787,8 +2093,9 @@ async function start() {
     if (res.ok) state.host = await res.json();
   } catch { state.host = null; }
 
+  $('btnLibrary').hidden = false;
+  setupSources();
   if (state.host) {
-    $('btnLibrary').hidden = false;
     $('btnSaveHost').hidden = false;
     $('btnSaveHost').textContent = state.host.saveLabel || 'Save';
     if (IN_APP) {
@@ -1802,8 +2109,9 @@ async function start() {
     const wide = window.matchMedia('(min-width: 861px)').matches;
     if (wide || IN_APP) { $('library').hidden = false; openDir(''); }
     loadRecipes();
-  } else {
-    $('btnSelect').hidden = true;
+  } else if (window.matchMedia('(min-width: 861px)').matches) {
+    $('library').hidden = false;
+    openDir('');
   }
   loadPresets();
 }

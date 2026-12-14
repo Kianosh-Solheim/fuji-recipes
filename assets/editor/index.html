@@ -48,6 +48,19 @@
       <button id="btnSelect" class="btn ghost small">Select</button>
       <button id="btnLibClose" class="btn ghost small only-mobile">Close</button>
     </div>
+    <div id="libSource" class="lib-source">
+      <div id="srcSeg" class="seg" role="group" aria-label="Where the photos come from">
+        <button id="srcHost" data-src="host" aria-pressed="true">Phone</button>
+        <button id="srcLocal" data-src="local" aria-pressed="false">This computer</button>
+      </div>
+      <div class="lib-tools">
+        <button id="btnChangeFolder" class="btn ghost small" title="Show another folder from the phone">Change folder</button>
+        <label id="btnPickFolder" class="btn ghost small" title="Show a whole folder from this computer">Choose folder<input id="localDirInput" type="file" webkitdirectory directory multiple hidden></label>
+        <label id="btnPickFiles" class="btn ghost small" title="Pick one or more photos or videos">Choose files<input id="localFilesInput" type="file" multiple hidden
+          accept="image/*,video/mp4,video/quicktime,.mov,.raf,.dng,.cr2,.cr3,.nef,.nrw,.arw,.orf,.rw2,.pef,.srw,.heic,.heif,.hif,.3fr,.iiq"></label>
+        <button id="btnLocalClear" class="btn ghost small" hidden>Clear</button>
+      </div>
+    </div>
     <div id="libGrid" class="lib-grid"></div>
     <p id="libNote" class="note"></p>
     <div id="batchBar" class="batch-bar" hidden>
@@ -115,6 +128,22 @@
       <div class="row" style="margin-top:10px">
         <label class="btn small">From this computer<input id="assetFile" type="file" accept="video/*,image/*,.raf,.dng,.cr2,.cr3,.nef,.arw,.heic" multiple hidden></label>
         <span id="assetNote" class="note" style="margin:0"></span>
+      </div>
+    </div>
+  </div>
+
+  <div id="folders" class="assets" hidden role="dialog" aria-label="Choose a photo folder">
+    <div class="assets-card">
+      <div class="assets-head">
+        <strong>Photo folder</strong>
+        <nav id="folderCrumbs" class="crumbs"></nav>
+        <button id="btnFoldersClose" class="btn ghost small">Cancel</button>
+      </div>
+      <div id="folderPlaces" class="seg wrap folder-places"></div>
+      <div id="folderList" class="folder-list"></div>
+      <div class="row">
+        <span id="folderNote" class="note" style="margin:0;flex:1"></span>
+        <button id="btnUseFolder" class="btn primary small">Use this folder</button>
       </div>
     </div>
   </div>
